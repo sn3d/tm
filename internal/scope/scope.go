@@ -255,3 +255,31 @@ func UnsanitizePath(name string) string {
 	}
 	return strings.ReplaceAll(name, "-", string(filepath.Separator))
 }
+
+// LegacyDirsFor returns the legacy storage directories under root that could
+// hold data for cwd, nearest-first: cwd's own sanitised name, then each
+// ancestor's. Walking up mirrors lookupMapping — `tm migrate` run deep inside
+// a repo finds the database stored under the repo root, the same way every
+// other command finds that repo's project.
+//
+// Only directories that exist on disk are returned, so the caller can treat a
+// non-empty result as "this folder has legacy data".
+func LegacyDirsFor(cwd, root string) ([]string, error) {
+	resolved, err := client.ExpandPath(cwd)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for dir := resolved; ; {
+		candidate := filepath.Join(root, SanitizePath(dir))
+		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			out = append(out, candidate)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return out, nil
+}

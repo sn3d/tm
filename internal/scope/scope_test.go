@@ -395,3 +395,88 @@ func TestSanitizeUnsanitizeRoundTripsSimplePaths(t *testing.T) {
 		t.Errorf("expected %q to lose its dash in the round trip, but it survived", lossy)
 	}
 }
+
+// TestLegacyDirsFor_CwdAndAncestors covers how `tm migrate` scopes itself to
+// one folder: the cwd's own sanitised directory comes first, then each
+// ancestor's, so running migrate deep inside a repo still finds the database
+// stored under the repo root.
+func TestLegacyDirsFor_CwdAndAncestors(t *testing.T) {
+	legacyRoot := t.TempDir()
+	repo := t.TempDir()
+	deep := filepath.Join(repo, "internal", "pkg")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolvedRepo, err := client.ExpandPath(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoLegacy := filepath.Join(legacyRoot, SanitizePath(resolvedRepo))
+	if err := os.MkdirAll(repoLegacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// From the repo root itself.
+	got, err := LegacyDirsFor(repo, legacyRoot)
+	if err != nil {
+		t.Fatalf("LegacyDirsFor: %v", err)
+	}
+	if len(got) != 1 || got[0] != repoLegacy {
+		t.Fatalf("got %v, want [%s]", got, repoLegacy)
+	}
+
+	// And from a subdirectory: the ancestor's directory is found.
+	got, err = LegacyDirsFor(deep, legacyRoot)
+	if err != nil {
+		t.Fatalf("LegacyDirsFor(deep): %v", err)
+	}
+	if len(got) != 1 || got[0] != repoLegacy {
+		t.Errorf("from a subdirectory got %v, want [%s]", got, repoLegacy)
+	}
+}
+
+// TestLegacyDirsFor_NearestFirst states the ordering: with legacy data for
+// both a repo and a subdirectory of it, the nearest match leads.
+func TestLegacyDirsFor_NearestFirst(t *testing.T) {
+	legacyRoot := t.TempDir()
+	repo := t.TempDir()
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, p := range []string{repo, sub} {
+		resolved, err := client.ExpandPath(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := filepath.Join(legacyRoot, SanitizePath(resolved))
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, d)
+	}
+
+	got, err := LegacyDirsFor(sub, legacyRoot)
+	if err != nil {
+		t.Fatalf("LegacyDirsFor: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d dirs, want 2: %v", len(got), got)
+	}
+	if got[0] != dirs[1] {
+		t.Errorf("first dir = %s, want the nearest match %s", got[0], dirs[1])
+	}
+}
+
+// TestLegacyDirsFor_NoneIsNotAnError: a folder that never used the legacy
+// layout yields nothing, which migrate reports rather than failing on.
+func TestLegacyDirsFor_NoneIsNotAnError(t *testing.T) {
+	got, err := LegacyDirsFor(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatalf("LegacyDirsFor: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("got %v, want none", got)
+	}
+}

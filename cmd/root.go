@@ -15,9 +15,10 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// Root is the top-level tm command. Its Before hook loads the config layers
-// and resolves which project/instance this invocation acts on, stashing the
-// *client.Config on the context. Subcommands that need a backend call
+// Root is the top-level tm command. Its Before hook loads the config layers,
+// resolves which project/instance this invocation acts on and stashes the
+// *client.Config on the context, then warns when this folder has legacy data
+// still waiting for `tm migrate`. Subcommands that need a backend call
 // app.NewClient with the stashed config, so `tm --help` doesn't pay the cost
 // of opening one.
 //
@@ -49,6 +50,14 @@ var Root = &cli.Command{
 			cfg.Actor = defaultCLIActor()
 		}
 		applyScope(cfg, command)
+		// A folder still carrying unmigrated legacy data is the one failure
+		// mode that looks like data loss from the user's side: the board
+		// renders an empty or stale project while an MCP server keeps
+		// writing to the old database. Say so once, on stderr, before the
+		// command runs.
+		if cwd, err := os.Getwd(); err == nil {
+			warnUnmigratedLegacyStderr(cfg, cwd, command.Args().First())
+		}
 		return context.WithValue(ctx, client.CfgKey, cfg), nil
 	},
 	Commands: []*cli.Command{

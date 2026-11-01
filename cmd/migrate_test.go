@@ -9,6 +9,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/sn3d/tm/internal/app"
 	"github.com/sn3d/tm/internal/client"
+	"github.com/sn3d/tm/internal/legacy"
 	_ "modernc.org/sqlite"
 )
 
@@ -122,7 +123,31 @@ func targetConfig(t *testing.T) *client.Config {
 	}
 }
 
-func TestScanSources_DerivesTickersAndSkipsEmpty(t *testing.T) {
+// scanRoot enumerates every legacy directory under root and plans each, the
+// way migrate did before it narrowed to one folder per run. The production
+// path imports a single directory; the multi-source import tests below still
+// need several planned at once to prove projects do not bleed into each
+// other, so the enumeration lives here in the test.
+func scanRoot(t *testing.T, root string, includeEmpty bool) []plannedSource {
+	t.Helper()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read %s: %v", root, err)
+	}
+	dirs := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, filepath.Join(root, e.Name()))
+		}
+	}
+	sources, err := scanDirs(dirs, includeEmpty)
+	if err != nil {
+		t.Fatalf("scanDirs: %v", err)
+	}
+	return sources
+}
+
+func TestScanDirs_DerivesTickersAndSkipsEmpty(t *testing.T) {
 	root := t.TempDir()
 	writeLegacyDB(t, filepath.Join(root, "-Users-me-unravela-tm"), [][3]string{
 		{"1", "first", ""}, {"2", "second", "body"},
@@ -138,10 +163,7 @@ func TestScanSources_DerivesTickersAndSkipsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := scanSources(root, false)
-	if err != nil {
-		t.Fatalf("scanSources: %v", err)
-	}
+	got := scanRoot(t, root, false)
 
 	byName := map[string]plannedSource{}
 	for _, s := range got {
@@ -158,7 +180,7 @@ func TestScanSources_DerivesTickersAndSkipsEmpty(t *testing.T) {
 	if tm.TaskCount != 2 {
 		t.Errorf("task count = %d, want 2", tm.TaskCount)
 	}
-	if tm.Kind != sourceSQLite {
+	if tm.Kind != legacy.KindSQLite {
 		t.Errorf("kind = %v, want sqlite", tm.Kind)
 	}
 
@@ -168,7 +190,7 @@ func TestScanSources_DerivesTickersAndSkipsEmpty(t *testing.T) {
 	}
 
 	notes := byName["-Users-me-notes"]
-	if notes.Kind != sourceFilestorage {
+	if notes.Kind != legacy.KindFilestorage {
 		t.Errorf("markdown dir kind = %v, want filestorage", notes.Kind)
 	}
 	if notes.Ticker != "notes" {
@@ -184,14 +206,11 @@ func TestScanSources_DerivesTickersAndSkipsEmpty(t *testing.T) {
 	}
 }
 
-func TestScanSources_IncludeEmpty(t *testing.T) {
+func TestScanDirs_IncludeEmpty(t *testing.T) {
 	root := t.TempDir()
 	writeLegacyDB(t, filepath.Join(root, "-tmp-empty"), nil)
 
-	got, err := scanSources(root, true)
-	if err != nil {
-		t.Fatalf("scanSources: %v", err)
-	}
+	got := scanRoot(t, root, true)
 	if len(got) != 1 {
 		t.Fatalf("got %d sources, want 1", len(got))
 	}
@@ -200,10 +219,10 @@ func TestScanSources_IncludeEmpty(t *testing.T) {
 	}
 }
 
-func TestScanSources_MissingRootIsNotAnError(t *testing.T) {
-	got, err := scanSources(filepath.Join(t.TempDir(), "nope"), false)
+func TestScanDirs_MissingDirIsNotAnError(t *testing.T) {
+	got, err := scanDirs([]string{filepath.Join(t.TempDir(), "nope")}, false)
 	if err != nil {
-		t.Fatalf("a missing legacy root should not be an error: %v", err)
+		t.Fatalf("a missing legacy directory should not be an error: %v", err)
 	}
 	if len(got) != 0 {
 		t.Errorf("got %d sources, want none", len(got))
@@ -269,10 +288,7 @@ func TestImportAll_SQLiteAndMarkdown(t *testing.T) {
 	writeMarkdownDir(t, filepath.Join(root, "-Users-me-notes"), "3", "a note", "note body")
 
 	cfg := targetConfig(t)
-	sources, err := scanSources(root, false)
-	if err != nil {
-		t.Fatalf("scanSources: %v", err)
-	}
+	sources := scanRoot(t, root, false)
 	if err := importAll(cfg, sources); err != nil {
 		t.Fatalf("importAll: %v", err)
 	}
@@ -350,10 +366,7 @@ func TestImportAll_LeavesSourcesUntouched(t *testing.T) {
 	}
 
 	cfg := targetConfig(t)
-	sources, err := scanSources(root, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sources := scanRoot(t, root, false)
 	if err := importAll(cfg, sources); err != nil {
 		t.Fatalf("importAll: %v", err)
 	}
@@ -398,10 +411,7 @@ func TestImportAll_ReRunIsSafe(t *testing.T) {
 	})
 
 	cfg := targetConfig(t)
-	sources, err := scanSources(root, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sources := scanRoot(t, root, false)
 	if err := importAll(cfg, sources); err != nil {
 		t.Fatalf("first importAll: %v", err)
 	}
@@ -453,10 +463,7 @@ func TestImportAll_PreservesDepsAndParents(t *testing.T) {
 	_ = db.Close()
 
 	cfg := targetConfig(t)
-	sources, err := scanSources(root, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sources := scanRoot(t, root, false)
 	if err := importAll(cfg, sources); err != nil {
 		t.Fatalf("importAll: %v", err)
 	}
@@ -510,10 +517,7 @@ func TestImportAll_WritesFolderMappings(t *testing.T) {
 	writeLegacyDB(t, filepath.Join(root, "-nonexistent-path-ghost"), [][3]string{{"1", "ghost", ""}})
 
 	cfg := targetConfig(t)
-	sources, err := scanSources(root, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sources := scanRoot(t, root, false)
 	if err := importAll(cfg, sources); err != nil {
 		t.Fatalf("importAll: %v", err)
 	}
@@ -543,4 +547,154 @@ func sanitizeForTest(p string) string {
 		out = append(out, r)
 	}
 	return string(out)
+}
+
+// TestImportAll_TopsUpAnExistingProject is the incremental re-run: a legacy
+// database that kept growing (because an MCP server still writes to it) is
+// migrated again, and only the tasks the target is missing are added.
+func TestImportAll_TopsUpAnExistingProject(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "-Users-me-unravela-tm")
+	writeLegacyDB(t, srcDir, [][3]string{{"1", "first", ""}})
+
+	cfg := targetConfig(t)
+	sources := scanRoot(t, root, false)
+	if err := importAll(cfg, sources); err != nil {
+		t.Fatalf("first importAll: %v", err)
+	}
+
+	// The user edits the migrated task, then the legacy database gains two
+	// more rows behind TM's back.
+	c, err := app.NewInstanceClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := c.Backend().Tasks().GetByID(client.TaskRef{Project: "tm", ID: "1"})
+	if err != nil || edited == nil {
+		t.Fatalf("tm/#1: %v", err)
+	}
+	edited.Subject = "edited locally"
+	if err := c.Backend().Tasks().Save("tm", edited); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", filepath.Join(srcDir, "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range [][2]string{{"2", "second"}, {"3", "third"}} {
+		if _, err := db.Exec(
+			`INSERT INTO tasks (id, subject, description, state, created_at, updated_at)
+			 VALUES (?, ?, '', 'todo', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z')`,
+			tk[0], tk[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+
+	sources = scanRoot(t, root, false)
+	if err := importAll(cfg, sources); err != nil {
+		t.Fatalf("second importAll: %v", err)
+	}
+
+	c, err = app.NewInstanceClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := c.Backend().Tasks().GetAll("tm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 3 {
+		t.Fatalf("got %d tasks, want 3 (the two new rows should have been added)", len(tasks))
+	}
+	// The locally edited task must survive: a top-up adds, it does not
+	// overwrite.
+	first, err := c.Backend().Tasks().GetByID(client.TaskRef{Project: "tm", ID: "1"})
+	if err != nil || first == nil {
+		t.Fatalf("tm/#1: %v", err)
+	}
+	if first.Subject != "edited locally" {
+		t.Errorf("tm/#1 subject = %q, want the local edit to be preserved", first.Subject)
+	}
+	for _, id := range []string{"2", "3"} {
+		got, err := c.Backend().Tasks().GetByID(client.TaskRef{Project: "tm", ID: id})
+		if err != nil || got == nil {
+			t.Errorf("tm/#%s should have been imported on the re-run: %v", id, err)
+		}
+	}
+}
+
+// TestImportAll_DoesNotDuplicateCommentsOnTopUp guards the other half of the
+// re-run: a task already in the target is skipped whole, comments included.
+func TestImportAll_DoesNotDuplicateCommentsOnTopUp(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "-Users-me-unravela-tm")
+	writeLegacyDB(t, srcDir, [][3]string{{"1", "first", ""}})
+	db, err := sql.Open("sqlite", filepath.Join(srcDir, "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO comments (id, task_id, who, comment) VALUES (?, '1', 'alice', 'a note')`,
+		ulid.Make().String()); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	cfg := targetConfig(t)
+	sources := scanRoot(t, root, false)
+	for i := 0; i < 2; i++ {
+		if err := importAll(cfg, sources); err != nil {
+			t.Fatalf("importAll #%d: %v", i+1, err)
+		}
+	}
+
+	c, err := app.NewInstanceClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments, err := c.Backend().Comments().GetForTask(client.TaskRef{Project: "tm", ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 1 {
+		t.Errorf("got %d comments, want 1 (a re-run must not duplicate them)", len(comments))
+	}
+}
+
+// TestScanDirs_SingleFolder covers the default scope: one named directory is
+// inspected and nothing else in the legacy root is touched.
+func TestScanDirs_SingleFolder(t *testing.T) {
+	root := t.TempDir()
+	mine := filepath.Join(root, "-Users-me-unravela-tm")
+	writeLegacyDB(t, mine, [][3]string{{"1", "mine", ""}})
+	writeLegacyDB(t, filepath.Join(root, "-Users-me-billing"), [][3]string{{"1", "theirs", ""}})
+
+	got, err := scanDirs([]string{mine}, false)
+	if err != nil {
+		t.Fatalf("scanDirs: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d sources, want only the named one", len(got))
+	}
+	if got[0].Ticker != "tm" {
+		t.Errorf("ticker = %q, want %q", got[0].Ticker, "tm")
+	}
+}
+
+// TestScanDirs_IgnoresNonTMDir keeps the shape check: a directory that is
+// neither storage shape yields nothing rather than an error.
+func TestScanDirs_IgnoresNonTMDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plain")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := scanDirs([]string{dir}, false)
+	if err != nil {
+		t.Fatalf("scanDirs: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("got %d sources, want none", len(got))
+	}
 }

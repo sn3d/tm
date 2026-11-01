@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -15,32 +14,44 @@ import (
 	"github.com/sn3d/tm/internal/app"
 	"github.com/sn3d/tm/internal/backend/sqlite"
 	"github.com/sn3d/tm/internal/client"
+	"github.com/sn3d/tm/internal/legacy"
 	"github.com/sn3d/tm/internal/mdimport"
 	"github.com/sn3d/tm/internal/scope"
 	"github.com/sn3d/tm/internal/tui"
 	"github.com/urfave/cli/v3"
 )
 
-// migrateCmd folds the pre-registry per-directory databases under
-// ~/.tm/projects/ (and any filestorage markdown directories) into the target
-// instance's single database.
+// migrateCmd folds a pre-registry per-directory database under
+// ~/.tm/projects/ (or a filestorage markdown directory) into the target
+// instance's single database. It always acts on the current folder only.
 //
 // Source databases are left untouched on disk. Nothing is deleted, and
-// re-running is safe: import is keyed on (project, id) and an
-// already-imported project is detected and skipped.
+// re-running is safe and incremental: import is keyed on (project, id), so a
+// project already in the target keeps its ticker and gains only the tasks it
+// is missing.
 var migrateCmd = &cli.Command{
 	Name:  "migrate",
-	Usage: "Fold the legacy per-directory databases under ~/.tm/projects/ into the current instance",
-	Description: `Scans ~/.tm/projects/ for the per-directory sqlite databases and
-filestorage markdown directories TM used before projects were entities,
-then imports each as a project in the target instance.
+	Usage: "Fold this folder's legacy per-directory database into the current instance",
+	Description: `Looks under ~/.tm/projects/ for the per-directory sqlite database or
+filestorage markdown directory TM used before projects were entities, and
+imports it as a project in the target instance.
 
-Tickers are derived from each directory's trailing path segment,
-canonicalised, truncated to 15 characters and de-duplicated with a numeric
-suffix. Task IDs are preserved: the composite (project_id, id) primary key
-makes collisions impossible.
+Only the current folder's legacy data is migrated — the directory whose
+sanitised name matches the cwd, or the nearest ancestor that has one,
+mirroring how every other command finds this repo's project. Migrating one
+project at a time is deliberate: a sweep of every legacy directory at once
+imports data for repos you are not looking at, under tickers derived from
+lossy directory names.
 
-Source data is never modified or deleted. Re-running is safe.`,
+The ticker is derived from the directory's trailing path segment,
+canonicalised and truncated to 15 characters. Task IDs are preserved: the
+composite (project_id, id) primary key makes collisions impossible.
+
+Source data is never modified or deleted. Re-running is safe and
+incremental: a project already present in the target keeps its ticker, and
+only tasks whose IDs are missing there are imported — so a legacy database
+that kept growing (because an MCP server still writes to it) can be topped
+up by running migrate again.`,
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:  "dry-run",
@@ -69,26 +80,11 @@ Source data is never modified or deleted. Re-running is safe.`,
 	},
 }
 
-// sourceKind distinguishes the two legacy storage shapes migrate can read.
-type sourceKind int
-
-const (
-	sourceSQLite sourceKind = iota
-	sourceFilestorage
-)
-
-func (k sourceKind) String() string {
-	if k == sourceFilestorage {
-		return "markdown"
-	}
-	return "sqlite"
-}
-
 // plannedSource is one legacy directory and the project it will become.
 type plannedSource struct {
 	Dir       string // absolute path of the legacy directory
 	Name      string // its base name, e.g. "-Users-zdenkovrabel-unravela-tm"
-	Kind      sourceKind
+	Kind      legacy.Kind
 	Ticker    string // derived, de-duplicated, canonical
 	TaskCount int
 	// RepoPath is the folder the sanitised name decodes back to, when that
@@ -114,8 +110,19 @@ func runMigrate(cfg *client.Config, command *cli.Command, cwd string, stdin *os.
 	}
 	cfg.Resolved = resolved
 
-	fmt.Printf("Scanning %s …\n\n", sourceDir)
-	sources, err := scanSources(sourceDir, command.Bool("include-empty"))
+	// The legacy layout keys a database on the sanitised absolute path, so
+	// the cwd (or the nearest ancestor with legacy data) names exactly one
+	// directory to import.
+	dirs, err := scope.LegacyDirsFor(cwd, sourceDir)
+	if err != nil {
+		return err
+	}
+	if len(dirs) == 0 {
+		fmt.Printf("No legacy TM data for %s under %s.\n", cwd, sourceDir)
+		return nil
+	}
+	fmt.Printf("Migrating %s …\n\n", dirs[0])
+	sources, err := scanDirs(dirs[:1], command.Bool("include-empty"))
 	if err != nil {
 		return err
 	}
@@ -158,57 +165,35 @@ func runMigrate(cfg *client.Config, command *cli.Command, cwd string, stdin *os.
 	return importAll(cfg, sources)
 }
 
-// scanSources enumerates the legacy directories and assigns each a ticker.
-func scanSources(root string, includeEmpty bool) ([]plannedSource, error) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read %s: %w", root, err)
-	}
-
+// scanDirs inspects the given legacy directories, keeping those that are a
+// recognised TM storage shape and assigning each a ticker. It is the shared
+// body of the whole-root sweep and the single-folder default.
+func scanDirs(dirs []string, includeEmpty bool) ([]plannedSource, error) {
 	// used tracks tickers already handed out so duplicates get a numeric
 	// suffix rather than colliding on the primary key.
 	used := map[string]bool{}
-	out := make([]plannedSource, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		dir := filepath.Join(root, e.Name())
-		s := plannedSource{Dir: dir, Name: e.Name()}
-
-		dbPath := filepath.Join(dir, "tm.db")
-		switch {
-		case fileExists(dbPath):
-			s.Kind = sourceSQLite
-			count, cerr := countLegacyTasks(dbPath)
-			if cerr != nil {
-				s.Skip, s.SkipWhy = true, "unreadable: "+cerr.Error()
-			}
-			s.TaskCount = count
-		case mdimport.IsFilestorageDir(dir):
-			s.Kind = sourceFilestorage
-			tasks, terr := mdimport.ReadDir(dir)
-			if terr != nil {
-				s.Skip, s.SkipWhy = true, "unreadable: "+terr.Error()
-			}
-			s.TaskCount = len(tasks)
-		default:
+	out := make([]plannedSource, 0, len(dirs))
+	for _, dir := range dirs {
+		name := filepath.Base(dir)
+		src := legacy.Inspect(dir)
+		if src == nil {
 			continue // not a TM data directory
+		}
+		s := plannedSource{Dir: dir, Name: name, Kind: src.Kind, TaskCount: src.TaskCount}
+		if src.Err != nil {
+			s.Skip, s.SkipWhy = true, "unreadable: "+src.Err.Error()
 		}
 
 		if !s.Skip && s.TaskCount == 0 && !includeEmpty {
 			s.Skip, s.SkipWhy = true, "empty"
 		}
 		if !s.Skip {
-			s.Ticker = uniqueTicker(e.Name(), used)
+			s.Ticker = uniqueTicker(name, used)
 			used[s.Ticker] = true
 		}
 		// The sanitised name reverses to a path only approximately, so a
 		// mapping is written only when the decoded directory really exists.
-		if repo := scope.UnsanitizePath(e.Name()); repo != "" && dirExists(repo) {
+		if repo := scope.UnsanitizePath(name); repo != "" && dirExists(repo) {
 			s.RepoPath = repo
 		}
 		out = append(out, s)
@@ -239,21 +224,6 @@ func uniqueTicker(dirName string, used map[string]bool) string {
 			return cand
 		}
 	}
-}
-
-// countLegacyTasks opens a legacy database read-only and counts its tasks,
-// WITHOUT running migrations — the source must stay exactly as it is.
-func countLegacyTasks(dbPath string) (int, error) {
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
-	if err != nil {
-		return 0, err
-	}
-	defer db.Close()
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM tasks`).Scan(&count); err != nil {
-		return 0, err
-	}
-	return count, nil
 }
 
 func printPlan(sources []plannedSource) {
@@ -300,6 +270,11 @@ type importer struct {
 	// reference a sibling not yet imported, and task_deps has a foreign key
 	// onto tasks, so the edges go in only after every node exists.
 	pending []pendingDep
+	// existing is the set of bare task ids already in the target project
+	// currently being imported. A re-run must top up a partially migrated
+	// project without overwriting tasks the user has since edited, so a task
+	// whose id is in this set is left alone.
+	existing map[string]bool
 }
 
 // pendingDep is one task's deferred dependency list.
@@ -317,7 +292,7 @@ func importAll(cfg *client.Config, sources []plannedSource) error {
 	}
 	imp := &importer{target: target}
 
-	imported, skipped := 0, 0
+	imported, uptodate := 0, 0
 	for _, s := range sources {
 		if s.Skip {
 			continue
@@ -326,20 +301,35 @@ func importAll(cfg *client.Config, sources []plannedSource) error {
 		if err != nil {
 			return err
 		}
+		// A project already present means a previous run imported it. The
+		// legacy database may have grown since (an MCP server still writing
+		// to it), so the import continues — keyed on task id, it adds only
+		// what is missing instead of double-writing or bailing out.
 		if existing != nil {
-			// A project already present means a previous run imported it.
-			// Re-importing would double-write rows, so skip rather than merge.
-			fmt.Printf("%s %s already imported as %s; skipping\n",
-				color.YellowString("•"), s.Name, existing.Label())
-			skipped++
-			continue
+			if err := imp.loadExisting(s.Ticker); err != nil {
+				return err
+			}
+		} else {
+			imp.existing = nil
 		}
+
 		n, err := imp.importSource(s)
 		if err != nil {
 			return fmt.Errorf("import %s: %w", s.Name, err)
 		}
-		fmt.Printf("%s %s -> %s (%d tasks)\n", color.GreenString("✓"), s.Name, s.Ticker, n)
-		imported++
+		switch {
+		case existing == nil:
+			fmt.Printf("%s %s -> %s (%d tasks)\n", color.GreenString("✓"), s.Name, s.Ticker, n)
+			imported++
+		case n > 0:
+			fmt.Printf("%s %s -> %s (%d new task(s) added to the existing project)\n",
+				color.GreenString("✓"), s.Name, existing.Label(), n)
+			imported++
+		default:
+			fmt.Printf("%s %s -> %s already up to date\n",
+				color.HiBlackString("•"), s.Name, existing.Label())
+			uptodate++
+		}
 
 		if s.RepoPath != "" {
 			if err := cfg.SetMapping(s.RepoPath, cfg.Resolved.Instance, s.Ticker); err != nil {
@@ -354,24 +344,29 @@ func importAll(cfg *client.Config, sources []plannedSource) error {
 		return fmt.Errorf("link dependencies: %w", err)
 	}
 
-	if imported > 0 {
-		if err := cfg.SaveCentral(); err != nil {
-			return err
-		}
+	// The mapping is worth persisting even when no task was new: a project
+	// imported by an earlier run may still be missing its folder mapping.
+	if err := cfg.SaveCentral(); err != nil {
+		return err
 	}
-	fmt.Printf("\n%s Imported %d project(s), skipped %d.\n", color.GreenString("✓"), imported, skipped)
+	fmt.Printf("\n%s Imported %d project(s), %d already up to date.\n",
+		color.GreenString("✓"), imported, uptodate)
 	fmt.Println(color.HiBlackString("Source data was not modified."))
 	return nil
 }
 
 // importSource dispatches on the legacy storage shape.
 func (imp *importer) importSource(s plannedSource) (int, error) {
-	project := &client.Project{Ticker: s.Ticker, DisplayName: s.Ticker}
-	if err := imp.target.Projects().Save(project); err != nil {
-		return 0, err
+	// Only create the project row when it is absent — Save would otherwise
+	// overwrite a display name the user has since set.
+	if imp.existing == nil {
+		project := &client.Project{Ticker: s.Ticker, DisplayName: s.Ticker}
+		if err := imp.target.Projects().Save(project); err != nil {
+			return 0, err
+		}
 	}
 	switch s.Kind {
-	case sourceFilestorage:
+	case legacy.KindFilestorage:
 		return imp.importMarkdown(s)
 	default:
 		return imp.importSQLite(s)
@@ -431,6 +426,9 @@ func (imp *importer) importSQLite(s plannedSource) (int, error) {
 				t.DependsOn[j] = requalify(t.DependsOn[j], s.Ticker)
 			}
 			if err := imp.saveTask(s.Ticker, &t); err != nil {
+				if errors.Is(err, errTaskExists) {
+					continue
+				}
 				return 0, err
 			}
 			comments, err := srcBackend.Comments().GetForTask(srcRef)
@@ -479,6 +477,9 @@ func (imp *importer) importMarkdown(s plannedSource) (int, error) {
 			}
 		}
 		if err := imp.saveTask(s.Ticker, &t); err != nil {
+			if errors.Is(err, errTaskExists) {
+				continue
+			}
 			return 0, err
 		}
 		for _, mc := range mt.Comments {
@@ -492,18 +493,49 @@ func (imp *importer) importMarkdown(s plannedSource) (int, error) {
 	return count, nil
 }
 
+// loadExisting records which task ids the target project already holds, so a
+// re-run imports only what is missing. Archived tasks count as present —
+// re-importing one would resurrect something deliberately put away.
+func (imp *importer) loadExisting(ticker string) error {
+	tasks, err := imp.target.Backend().Tasks().GetAll(ticker)
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
+		ids[t.ID.ID] = true
+	}
+	imp.existing = ids
+	return nil
+}
+
 // saveTask writes a task with its dependency list deferred to flushPending.
+// A task already present in the target is skipped: an incremental re-run
+// adds what is new without overwriting local edits.
 func (imp *importer) saveTask(project string, t *client.Task) error {
+	if imp.existing[t.ID.ID] {
+		return errTaskExists
+	}
 	deps := t.DependsOn
 	t.DependsOn = nil
 	if err := imp.target.Backend().Tasks().Save(project, t); err != nil {
 		return err
+	}
+	if imp.existing != nil {
+		// Keep the set current so a duplicate id inside one source cannot be
+		// written twice.
+		imp.existing[t.ID.ID] = true
 	}
 	if len(deps) > 0 {
 		imp.pending = append(imp.pending, pendingDep{project: project, ref: t.ID, deps: deps})
 	}
 	return nil
 }
+
+// errTaskExists reports that a task was already in the target and was left
+// alone. It is a signal, not a failure: the caller moves on to the next task
+// without counting it as imported.
+var errTaskExists = errors.New("task already present")
 
 // flushPending re-saves each task with its dependency list now that every
 // referenced task exists. A dep whose target did not survive the import is
@@ -564,11 +596,6 @@ func copyFile(src, dst string) error {
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	return nil
-}
-
-func fileExists(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && !info.IsDir()
 }
 
 func dirExists(p string) bool {
