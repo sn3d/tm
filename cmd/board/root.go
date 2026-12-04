@@ -9,12 +9,12 @@ package board
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 
 	tea "github.com/charmbracelet/bubbletea"
+	taskcmd "github.com/sn3d/tm/cmd/task"
 	"github.com/sn3d/tm/internal/app"
 	"github.com/sn3d/tm/internal/client"
+	"github.com/sn3d/tm/internal/editor"
 	"github.com/sn3d/tm/internal/tui"
 	boardview "github.com/sn3d/tm/internal/tui/board"
 	"github.com/urfave/cli/v3"
@@ -136,56 +136,32 @@ var Cmd = &cli.Command{
 			return c.AddTaskComment(id, cfg.Actor, body)
 		}
 
-		// editDescription uses tea.ExecProcess so $EDITOR runs in the
-		// parent terminal (alt-screen suspended, restored on return).
-		// We write `current` to a temp file, edit, read back, and patch
-		// the task via EditTask. The signal messages are typed in the
-		// board package so its Update knows how to handle them.
-		editDescription := func(id client.TaskID, current string) tea.Cmd {
-			tmp, err := os.CreateTemp("", "tm-desc-*.md")
+		// editTask opens the same template as `tm edit`, so the user can
+		// change labels, dependencies and other fields, not only the
+		// description. tea.ExecProcess stops the TUI while the editor runs
+		// and starts it again after.
+		editTask := func(id client.TaskID) tea.Cmd {
+			t, err := c.GetTask(id)
 			if err != nil {
 				return func() tea.Msg { return boardview.ErrorMsg{Err: err} }
 			}
-			path := tmp.Name()
-			if _, err := tmp.WriteString(current); err != nil {
-				_ = tmp.Close()
-				_ = os.Remove(path)
+			ed, finish, err := editor.TaskDraftCommand(taskcmd.DraftFromTask(t))
+			if err != nil {
 				return func() tea.Msg { return boardview.ErrorMsg{Err: err} }
 			}
-			_ = tmp.Close()
-
-			editor := os.Getenv("EDITOR")
-			if editor == "" {
-				editor = "vi"
-			}
-			ed := exec.Command(editor, path) // #nosec G204 — $EDITOR is user-controlled
 			return tea.ExecProcess(ed, func(execErr error) tea.Msg {
-				defer os.Remove(path)
-				if execErr != nil {
-					return boardview.ErrorMsg{Err: execErr}
-				}
-				raw, err := os.ReadFile(path)
+				draft, err := finish(execErr)
 				if err != nil {
 					return boardview.ErrorMsg{Err: err}
 				}
-				next := string(raw)
-				t, err := c.GetTask(id)
+				in, err := taskcmd.EditInputFromDraft(c, t, draft)
 				if err != nil {
 					return boardview.ErrorMsg{Err: err}
 				}
-				if err := c.EditTask(id, client.EditTaskInput{
-					Subject:       t.Subject,
-					Description:   next,
-					State:         t.State,
-					AssignedAgent: t.AssignedAgent,
-					DependsOn:     t.DependsOn,
-					ParentID:      t.ParentID,
-					Labels:        t.Labels,
-					Mode:          t.Mode,
-				}); err != nil {
+				if err := c.EditTask(id, in); err != nil {
 					return boardview.ErrorMsg{Err: err}
 				}
-				return boardview.DescriptionEditedMsg{}
+				return boardview.TaskEditedMsg{}
 			})
 		}
 
@@ -199,7 +175,7 @@ var Cmd = &cli.Command{
 		}
 
 		resolver := tui.NewResolver(cfg.Styling)
-		model := boardview.NewModel(resolver, load, move, loadDetail, addComment, editDescription, archive)
+		model := boardview.NewModel(resolver, load, move, loadDetail, addComment, editTask, archive)
 		_, err = tea.NewProgram(model, tea.WithAltScreen()).Run()
 		return err
 	},

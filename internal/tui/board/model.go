@@ -41,13 +41,11 @@ type CommentFunc func(id client.TaskID, body string) error
 // whether children went with the parent. Errors surface in the footer.
 type ArchiveFunc func(id client.TaskID) (cascaded int, err error)
 
-// EditDescriptionFunc opens the user's $EDITOR pre-populated with the
-// current description, then saves the result. Returned tea.Cmd lets the
-// runtime suspend the alt-screen, run the editor in the parent terminal,
-// and resume — see cmd/board for the wiring. The id+current pair is
-// captured so the caller can build the exec.Cmd; the returned Cmd
-// publishes an editDescriptionDoneMsg on completion.
-type EditDescriptionFunc func(id client.TaskID, current string) tea.Cmd
+// EditTaskFunc opens the task in the user's $EDITOR and saves the result.
+// It returns a tea.Cmd so the runtime can stop the TUI while the editor
+// runs. The Cmd sends TaskEditedMsg on success and ErrorMsg on failure.
+// See cmd/board for the wiring.
+type EditTaskFunc func(id client.TaskID) tea.Cmd
 
 // TaskDetail is the read-side aggregate for the detail view. Tasks +
 // comments + subtasks come from three different client calls; the LoadDetail
@@ -76,13 +74,13 @@ const (
 // passed to tea.NewProgram. Pure-function transitions live in Update; the
 // View renders the current model to a string.
 type Model struct {
-	resolver        *tui.Resolver
-	load            LoadFunc
-	move            MoveFunc
-	loadDetail      LoadDetailFunc
-	addComment      CommentFunc
-	editDescription EditDescriptionFunc
-	archive         ArchiveFunc
+	resolver   *tui.Resolver
+	load       LoadFunc
+	move       MoveFunc
+	loadDetail LoadDetailFunc
+	addComment CommentFunc
+	editTask   EditTaskFunc
+	archive    ArchiveFunc
 
 	// Layout, updated on WindowSizeMsg. Zero on first frame; View tolerates
 	// that by falling back to a sensible default width.
@@ -132,7 +130,7 @@ type Model struct {
 // NewModel constructs the initial model. The caller supplies the resolver
 // (built from cfg.Styling) and the load/move closures (built around the
 // configured filters and the *client.Client). loadDetail, addComment and
-// editDescription power the detail view; any of the three may be nil for
+// editTask power the detail view; any of the three may be nil for
 // callers wanting a read-only board with no detail view (tests do this).
 func NewModel(
 	resolver *tui.Resolver,
@@ -140,17 +138,17 @@ func NewModel(
 	move MoveFunc,
 	loadDetail LoadDetailFunc,
 	addComment CommentFunc,
-	editDescription EditDescriptionFunc,
+	editTask EditTaskFunc,
 	archive ArchiveFunc,
 ) Model {
 	return Model{
-		resolver:        resolver,
-		load:            load,
-		move:            move,
-		loadDetail:      loadDetail,
-		addComment:      addComment,
-		editDescription: editDescription,
-		archive:         archive,
+		resolver:   resolver,
+		load:       load,
+		move:       move,
+		loadDetail: loadDetail,
+		addComment: addComment,
+		editTask:   editTask,
+		archive:    archive,
 	}
 }
 
@@ -184,7 +182,7 @@ var detailKeys = []keyBinding{
 	{keys: []string{"↑", "k"}, help: "scroll up"},
 	{keys: []string{"↓", "j"}, help: "scroll down"},
 	{keys: []string{"c"}, help: "add a comment"},
-	{keys: []string{"e"}, help: "edit description in $EDITOR"},
+	{keys: []string{"e"}, help: "edit task in $EDITOR"},
 	{keys: []string{"shift+L"}, help: "move task to next column"},
 	{keys: []string{"shift+H"}, help: "move task to previous column"},
 	{keys: []string{"a"}, help: "archive task (cascades to descendants)"},
@@ -215,8 +213,6 @@ type detailLoadedMsg struct {
 
 type commentSubmittedMsg struct{}
 
-type editDescriptionDoneMsg struct{}
-
 // taskArchivedMsg flows back from archiveCmd. The Update handler treats
 // this like a successful state mutation: set status, reload the board,
 // and (if we were in detail/comment mode) pop back to the board because
@@ -228,9 +224,8 @@ type taskArchivedMsg struct{ cascaded int }
 // the same status-line plumbing as internal errors.
 type ErrorMsg struct{ Err error }
 
-// DescriptionEditedMsg is the public success signal from the description
-// editor closure. The board's Update treats it as editDescriptionDoneMsg.
-type DescriptionEditedMsg struct{}
+// TaskEditedMsg is the public success signal from the task editor closure.
+type TaskEditedMsg struct{}
 
 // Init is the first command tea runs. We kick off the initial task load
 // so the UI starts populated.
@@ -337,8 +332,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "comment added"
 		return m, loadDetailCmd(m.loadDetail, m.detail.Task.ID)
 
-	case editDescriptionDoneMsg, DescriptionEditedMsg:
-		m.status = "description updated"
+	case TaskEditedMsg:
+		m.status = "task updated"
 		return m, loadDetailCmd(m.loadDetail, m.detail.Task.ID)
 
 	case taskArchivedMsg:
@@ -471,10 +466,10 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.commentInput = newCommentTextarea(commentTextareaWidth(m.width))
 		return m, textarea.Blink
 	case "e":
-		if m.editDescription == nil {
+		if m.editTask == nil {
 			return m, nil
 		}
-		return m, m.editDescription(m.detail.Task.ID, m.detail.Task.Description)
+		return m, m.editTask(m.detail.Task.ID)
 	case "L":
 		return m.moveDetail(+1)
 	case "H":

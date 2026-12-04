@@ -26,14 +26,14 @@ func buildModel(t *testing.T, tasks []client.Task) Model {
 			lastMove.to = to
 			return nil
 		},
-		// loadDetail / addComment / editDescription default to harmless
+		// loadDetail / addComment / editTask default to harmless
 		// stubs so detail-mode tests can still drive Update without the
 		// closures being nil. Individual tests override as needed.
 		func(id client.TaskID) (TaskDetail, error) {
 			return TaskDetail{Task: client.Task{ID: id}}, nil
 		},
 		func(id client.TaskID, body string) error { return nil },
-		func(id client.TaskID, current string) tea.Cmd { return nil },
+		func(id client.TaskID) tea.Cmd { return nil },
 		func(id client.TaskID) (int, error) { return 0, nil },
 	)
 	// Skip Init by injecting the loaded state directly. Tea would have
@@ -80,7 +80,7 @@ func TestScroll_WindowSizeBeforeLoadDoesNotPanic(t *testing.T) {
 		func(client.TaskID, client.TaskState) error { return nil },
 		func(id client.TaskID) (TaskDetail, error) { return TaskDetail{}, nil },
 		func(client.TaskID, string) error { return nil },
-		func(client.TaskID, string) tea.Cmd { return nil },
+		func(client.TaskID) tea.Cmd { return nil },
 		func(client.TaskID) (int, error) { return 0, nil },
 	)
 	// Must not panic (grouped is nil here).
@@ -317,7 +317,7 @@ func TestUpdate_ShiftLMoveTriggersMoveCmd(t *testing.T) {
 			return TaskDetail{Task: client.Task{ID: id}}, nil
 		},
 		func(id client.TaskID, body string) error { return nil },
-		func(id client.TaskID, current string) tea.Cmd { return nil },
+		func(id client.TaskID) tea.Cmd { return nil },
 		func(id client.TaskID) (int, error) { return 0, nil },
 	)
 	next, _ := m.Update(tasksLoadedMsg{tasks: sampleTasks()})
@@ -370,7 +370,7 @@ func TestUpdate_ArchiveKeyTriggersArchiveCmd(t *testing.T) {
 			return TaskDetail{Task: client.Task{ID: id}}, nil
 		},
 		func(id client.TaskID, body string) error { return nil },
-		func(id client.TaskID, current string) tea.Cmd { return nil },
+		func(id client.TaskID) tea.Cmd { return nil },
 		func(id client.TaskID) (int, error) {
 			archived = id
 			return 2, nil
@@ -433,7 +433,7 @@ func TestUpdate_ArchiveKeyOnEmptyBoardIsNoOp(t *testing.T) {
 			return TaskDetail{Task: client.Task{ID: id}}, nil
 		},
 		func(id client.TaskID, body string) error { return nil },
-		func(id client.TaskID, current string) tea.Cmd { return nil },
+		func(id client.TaskID) tea.Cmd { return nil },
 		func(id client.TaskID) (int, error) {
 			called = true
 			return 0, nil
@@ -621,7 +621,7 @@ func TestUpdate_CommentInputCtrlSSubmits(t *testing.T) {
 			posted.body = body
 			return nil
 		},
-		func(id client.TaskID, current string) tea.Cmd { return nil },
+		func(id client.TaskID) tea.Cmd { return nil },
 		func(id client.TaskID) (int, error) { return 0, nil },
 	)
 	next, _ := m.Update(tasksLoadedMsg{tasks: sampleTasks()})
@@ -670,14 +670,14 @@ func TestUpdate_CommentInputEmptyDoesNotSubmit(t *testing.T) {
 	}
 }
 
-func TestUpdate_DescriptionEditedMsgPostsReload(t *testing.T) {
+func TestUpdate_TaskEditedMsgPostsReload(t *testing.T) {
 	m := buildModel(t, sampleTasks())
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = next.(Model)
-	next, cmd := m.Update(DescriptionEditedMsg{})
+	next, cmd := m.Update(TaskEditedMsg{})
 	m = next.(Model)
 	if m.status == "" {
-		t.Errorf("expected status set after description edit")
+		t.Errorf("expected status set after task edit")
 	}
 	if cmd == nil {
 		t.Fatal("expected reload cmd")

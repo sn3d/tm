@@ -1,7 +1,7 @@
 // Package editor opens the user's $EDITOR with a YAML-frontmatter task
-// template and parses the saved file back into task fields. Used by
-// `tm create` when --subject is omitted, mirroring `git commit`'s
-// editor-driven message UX.
+// template and parses the saved file back into task fields. It works like
+// the message editor in `git commit`. `tm create`, `tm edit` and the
+// `tm board` detail view use it.
 package editor
 
 import (
@@ -50,39 +50,61 @@ type frontmatter struct {
 	DependsOn []string `yaml:"depends_on,omitempty"`
 }
 
-// EditTaskDraft writes a markdown template prefilled with `prefill`, launches
-// the user's editor against it, and returns the parsed result. The editor is
-// resolved from $VISUAL, then $EDITOR, falling back to `vi`. Returns
-// ErrNotTerminal if stdin isn't a TTY.
+// EditTaskDraft opens the editor on a template filled from prefill and
+// returns what the user saved. It blocks until the editor closes. Returns
+// ErrNotTerminal if stdin is not a TTY.
 func EditTaskDraft(prefill TaskDraft) (TaskDraft, error) {
 	if !stdinIsTerminal() {
 		return TaskDraft{}, ErrNotTerminal
 	}
+	cmd, finish, err := TaskDraftCommand(prefill)
+	if err != nil {
+		return TaskDraft{}, err
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return finish(cmd.Run())
+}
 
+// TaskDraftCommand is the non-blocking form of EditTaskDraft, for callers
+// that must run the editor themselves, like the TUI with tea.ExecProcess.
+// The returned command has no stdin/stdout attached; the caller does that.
+// Always call finish with the run error: it parses the saved template and
+// deletes the temp file.
+func TaskDraftCommand(prefill TaskDraft) (*exec.Cmd, func(runErr error) (TaskDraft, error), error) {
 	f, err := os.CreateTemp("", "tm-task-*.md")
 	if err != nil {
-		return TaskDraft{}, fmt.Errorf("create temp file: %w", err)
+		return nil, nil, fmt.Errorf("create temp file: %w", err)
 	}
 	path := f.Name()
-	defer os.Remove(path)
 
 	if _, err := f.WriteString(renderTemplate(prefill)); err != nil {
 		f.Close()
-		return TaskDraft{}, fmt.Errorf("write template: %w", err)
+		os.Remove(path)
+		return nil, nil, fmt.Errorf("write template: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return TaskDraft{}, fmt.Errorf("close template: %w", err)
+		os.Remove(path)
+		return nil, nil, fmt.Errorf("close template: %w", err)
 	}
 
-	if err := runEditor(path); err != nil {
-		return TaskDraft{}, err
+	// $EDITOR often has arguments, e.g. `code --wait`, so the shell splits
+	// it. Only the path is quoted.
+	editor := resolveEditor()
+	cmd := exec.Command("sh", "-c", fmt.Sprintf("%s %s", editor, shellQuote(path)))
+	finish := func(runErr error) (TaskDraft, error) {
+		defer os.Remove(path)
+		if runErr != nil {
+			return TaskDraft{}, fmt.Errorf("editor %q exited with error: %w", editor, runErr)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return TaskDraft{}, fmt.Errorf("read saved template: %w", err)
+		}
+		return parseTemplate(content)
 	}
-
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return TaskDraft{}, fmt.Errorf("read saved template: %w", err)
-	}
-	return parseTemplate(content)
+	return cmd, finish, nil
 }
 
 func stdinIsTerminal() bool {
@@ -137,26 +159,16 @@ func renderTemplate(d TaskDraft) string {
 	return b.String()
 }
 
-// runEditor resolves the user's editor and runs it against path. $EDITOR
-// commonly contains arguments (e.g. `code --wait`), so we pass it through
-// `sh -c` and escape only `path` — the editor string itself is the user's own
-// env and is intentionally left to the shell's own word-splitting.
-func runEditor(path string) error {
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
+// resolveEditor returns $VISUAL, then $EDITOR, then `vi`, the same order
+// as git.
+func resolveEditor() string {
+	if e := os.Getenv("VISUAL"); e != "" {
+		return e
 	}
-	if editor == "" {
-		editor = "vi"
+	if e := os.Getenv("EDITOR"); e != "" {
+		return e
 	}
-	cmd := exec.Command("sh", "-c", fmt.Sprintf("%s %s", editor, shellQuote(path)))
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("editor %q exited with error: %w", editor, err)
-	}
-	return nil
+	return "vi"
 }
 
 // shellQuote wraps s in POSIX single quotes, escaping any embedded single

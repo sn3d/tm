@@ -95,45 +95,19 @@ var EditCmd = &cli.Command{
 
 		if interactive {
 			// this section is executed as 'interactive' mode
-			draft, err := editor.EditTaskDraft(editor.TaskDraft{
-				Subject:     subject,
-				Description: description,
-				Assigned:    assigned,
-				State:       state.String(),
-				DependsOn:   client.FormatTaskRefs(dependsOn),
-				Parent:      parentID.String(),
-				Labels:      labels,
-				Mode:        string(mode),
-			})
+			draft, err := editor.EditTaskDraft(DraftFromTask(t))
 			if errors.Is(err, editor.ErrNotTerminal) {
 				return fmt.Errorf("specify at least one field flag when not running in a terminal")
 			}
 			if err != nil {
 				return err
 			}
-			if draft.Subject == "" {
-				return fmt.Errorf("aborting: subject is empty")
-			}
-			subject = draft.Subject
-			description = draft.Description
-			assigned = draft.Assigned
-			if dependsOn, err = c.ParseRefs(draft.DependsOn); err != nil {
-				return err
-			}
-			if parentID, err = c.ParseRef(draft.Parent); err != nil {
-				return err
-			}
-			labels = draft.Labels
-			if draft.State != "" {
-				state, err = client.ParseTaskState(draft.State)
-				if err != nil {
-					return err
-				}
-			}
-			mode, err = client.ParseTaskMode(draft.Mode)
+			in, err := EditInputFromDraft(c, t, draft)
 			if err != nil {
 				return err
 			}
+			subject, description, state, assigned = in.Subject, in.Description, in.State, in.AssignedAgent
+			dependsOn, parentID, labels, mode = in.DependsOn, in.ParentID, in.Labels, in.Mode
 		} else {
 			// this section is executed as regular command
 			if command.IsSet("subject") {
