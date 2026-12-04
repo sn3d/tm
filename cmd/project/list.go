@@ -42,9 +42,8 @@ var listCmd = &cli.Command{
 	},
 }
 
-// Render prints the project table, marking the currently-resolved project so
-// a user running the command inside a mapped repo can see where they are.
-// Shared with `tm init --list` so the two surfaces cannot drift.
+// Render prints the project table and marks the current project.
+// `tm init --list` uses it too.
 func Render(projects []client.Project, counts map[string]int, current string) error {
 	bold := color.New(color.Bold).Sprint
 	fmt.Println(tui.PadRight(bold("TICKER"), 18) +

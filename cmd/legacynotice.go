@@ -12,11 +12,8 @@ import (
 	"github.com/sn3d/tm/internal/scope"
 )
 
-// legacyNoticeSkip lists the commands that must never print the notice.
-//
-// mcp speaks JSON-RPC on stdout and is the very thing still writing to the
-// old databases — a banner there would be noise an agent cannot act on, and
-// migrate prints its own plan.
+// legacyNoticeSkip lists the commands that never print the notice. An agent
+// on mcp cannot act on it, and migrate prints its own plan.
 var legacyNoticeSkip = map[string]bool{
 	"mcp":     true,
 	"migrate": true,
@@ -24,23 +21,15 @@ var legacyNoticeSkip = map[string]bool{
 	"h":       true,
 }
 
-// warnUnmigratedLegacy prints a one-line hint to stderr when this folder has
-// legacy per-directory data holding tasks the resolved project does not.
+// warnUnmigratedLegacy writes a hint to w when this folder's legacy data has
+// tasks that the resolved project does not have.
 //
-// Everything here is best-effort: a failure to read the old store, a missing
-// mapping, an unopenable target — any of them mean the notice is skipped, not
-// that the command fails. A hint is never worth breaking a working command
-// over.
-//
-// Output goes to stderr so it cannot corrupt a piped `tm list` or the MCP
-// stdio stream, and so `tm board` can print it before bubbletea takes the
-// screen.
+// Any error skips the hint, because a hint must never break a command.
 func warnUnmigratedLegacy(w io.Writer, cfg *client.Config, cwd, command string) {
 	if legacyNoticeSkip[command] {
 		return
 	}
-	// Without a resolved project there is nothing to compare the legacy
-	// store against; `tm init` handles that case.
+	// Without a project there is nothing to compare.
 	if cfg == nil || cfg.Resolved.Project == "" {
 		return
 	}
@@ -69,8 +58,7 @@ func warnUnmigratedLegacy(w io.Writer, cfg *client.Config, cwd, command string) 
 	if err != nil {
 		return
 	}
-	// Archived tasks count as migrated: migrate would not re-import one, so
-	// the notice must not claim it is missing.
+	// Archived tasks count, because migrate does not re-import them.
 	have := make(map[string]bool, len(tasks))
 	for _, t := range tasks {
 		have[t.ID.ID] = true
@@ -90,8 +78,8 @@ func warnUnmigratedLegacy(w io.Writer, cfg *client.Config, cwd, command string) 
 	fmt.Fprintln(w, color.HiBlackString("  Run 'tm migrate' here to import them."))
 }
 
-// warnUnmigratedLegacyStderr is the wiring the root hook calls: same check,
-// writing to stderr.
+// warnUnmigratedLegacyStderr writes the hint to stderr, so it does not
+// corrupt piped output and shows before `tm board` takes the screen.
 func warnUnmigratedLegacyStderr(cfg *client.Config, cwd, command string) {
 	warnUnmigratedLegacy(os.Stderr, cfg, cwd, command)
 }

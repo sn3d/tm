@@ -1,37 +1,28 @@
 package client
 
-// Styling carries the user-overridable icon + color choices used when
-// rendering tasks in the TUI. It is loaded from YAML alongside Backend
-// and Actor on Config. Empty maps mean "use built-in defaults"; partial
-// maps override only the keys present (other keys still fall back).
+// Styling holds the icons and colors that users can override in the TUI.
+// Keys that are not set use the built-in defaults.
 type Styling struct {
-	// States keyed by TaskState string ("todo", "in_progress", ...). Unknown
-	// keys are ignored at load time; missing keys fall back to built-in
-	// defaults at render time.
+	// States is keyed by state name ("todo", "in_progress", ...).
 	States map[string]Style `yaml:"states,omitempty"`
 
-	// Labels keyed by exact label string ("plan", "bug", ...). Labels not
-	// listed here render with LabelsDefault.
+	// Labels is keyed by label ("plan", "bug", ...). Other labels use
+	// LabelsDefault.
 	Labels map[string]Style `yaml:"labels,omitempty"`
 
-	// LabelsDefault is the fallback for any label not present in Labels.
-	// Empty Style fields fall back further to built-in defaults.
 	LabelsDefault Style `yaml:"labels_default,omitempty"`
 }
 
-// Style is one badge's visual recipe. An empty field means "fall back" —
-// either to the next config layer, or finally to the built-in default for
-// that key. Color accepts named values ("red", "bright_red", ...) or hex
-// ("#ff5577"). The renderer resolves the string into a writer at use time.
+// Style is the icon and color of one badge. An empty field uses the value
+// from the next config layer, or the built-in default. Color is a name
+// ("red", "bright_red") or hex ("#ff5577").
 type Style struct {
 	Icon  string `yaml:"icon,omitempty"`
 	Color string `yaml:"color,omitempty"`
 }
 
-// mergeStyling overlays project on top of global. Maps replace per-key
-// (project value wins for any state/label name it sets); within a Style,
-// non-empty fields from project override global. Both inputs may be empty
-// zero values.
+// mergeStyling puts project on top of global. For each key, the non-empty
+// Style fields of project win.
 func mergeStyling(global, project Styling) Styling {
 	out := Styling{
 		States:        copyStyleMap(global.States),
@@ -54,7 +45,6 @@ func mergeStyling(global, project Styling) Styling {
 	return out
 }
 
-// mergeStyle merges two Styles, with `over` winning per non-empty field.
 func mergeStyle(base, over Style) Style {
 	if over.Icon != "" {
 		base.Icon = over.Icon

@@ -10,11 +10,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// renameCmd changes a project's human-readable name and/or display casing.
-// It deliberately does NOT change the ticker: the ticker is the primary key
-// that every task, comment and journal row references, so renaming it would
-// be a data migration rather than a rename. It exists mainly to fix the
-// placeholder names migration 00006 derives from directory names.
+// renameCmd changes a project's name or display casing, but never the
+// ticker. Every task, comment and journal row references the ticker.
 var renameCmd = &cli.Command{
 	Name:      "rename",
 	Usage:     "Change a project's name or display casing (the ticker itself is immutable)",
@@ -58,8 +55,7 @@ var renameCmd = &cli.Command{
 		}
 		if command.IsSet("display") {
 			display := command.String("display")
-			// A display name that canonicalises to a different ticker would
-			// silently point the UI at another project's identity.
+			// Another ticker here would point the UI at another project.
 			displayCanon, cerr := client.CanonicalTicker(display)
 			if cerr != nil {
 				return fmt.Errorf("--display: %w", cerr)

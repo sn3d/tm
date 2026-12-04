@@ -59,8 +59,7 @@ var showCmd = &cli.Command{
 			fmt.Printf("   %s %s\n", dim("archived:"),
 				color.YellowString(p.ArchivedAt.Local().Format(time.RFC3339)))
 		}
-		// Folders mapping to this project, so `show` answers "where does this
-		// project live on disk".
+		// Show where the project lives on disk.
 		var folders []string
 		for folder, value := range cfg.Mappings {
 			if _, ticker, perr := client.ParseMapping(value, cfg.DefaultInstance); perr == nil && ticker == canon {

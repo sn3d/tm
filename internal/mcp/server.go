@@ -16,19 +16,15 @@ func joinTaskStates() string {
 	return strings.Join(parts, " | ")
 }
 
-// projectFlag is the optional `project` argument every task tool accepts.
-//
-// OPTIONAL by design: when absent or empty the tool acts on the current
-// project — the folder mapping the server was started under — so an agent
-// that never passes it behaves exactly as it did before projects existed.
-// Passing a ticker reaches another project in the SAME instance.
+// projectFlag is the optional `project` argument of every task tool.
+// If it is empty, the tool uses the project of the folder the server started in.
 func projectFlag() mcp.ToolOption {
 	return mcp.WithString("project", mcp.Description(
 		"Project ticker to act on (e.g. \"TM\", \"BILL\"). OPTIONAL — omit to use the current project "+
 			"(the folder this server was started in). Case-insensitive. Use project_list to discover tickers."))
 }
 
-// allProjectsFlag is the cross-project switch on the read-only views.
+// allProjectsFlag makes a read-only tool work on every project.
 func allProjectsFlag(what string) mcp.ToolOption {
 	return mcp.WithBoolean("all_projects", mcp.Description(
 		"If true, "+what+" across every project in this instance instead of just the current one. "+
@@ -44,8 +40,7 @@ type Server struct {
 	c   *client.Client
 }
 
-// NewServer builds an MCP server backed by the given client. All tools are
-// registered eagerly. Call ServeStdio to run the stdio transport.
+// NewServer returns a Server with all tools registered.
 func NewServer(c *client.Client) *Server {
 	s := &Server{
 		mcp: server.NewMCPServer(serverName, serverVersion, server.WithToolCapabilities(true)),
@@ -55,9 +50,8 @@ func NewServer(c *client.Client) *Server {
 	return s
 }
 
-// ServeStdio runs the MCP server on stdin/stdout until the stream closes.
-// Stdout is reserved for the JSON-RPC transport — handlers must never write
-// to it directly.
+// ServeStdio serves on stdin and stdout until the stream closes.
+// Handlers must not write to stdout, because JSON-RPC uses it.
 func (s *Server) ServeStdio() error {
 	return server.ServeStdio(s.mcp)
 }

@@ -18,8 +18,8 @@ import (
 	"golang.org/x/term"
 )
 
-// initCmd no longer creates storage. It selects or creates a project in an
-// instance and writes the folder mapping into ~/.tm/config.yaml.
+// initCmd maps the current folder to a new or existing project in
+// ~/.tm/config.yaml.
 var initCmd = &cli.Command{
 	Name:  "init",
 	Usage: "Map this folder to a TM project (interactive picker on a terminal; flag-driven otherwise)",
@@ -65,9 +65,7 @@ so it is safe to run speculatively. Pass --force to remap.`,
 }
 
 func runInit(cfg *client.Config, command *cli.Command, cwd string) error {
-	// First run: seed the central registry with a local instance and the
-	// default styling block, preserving the old ensureGlobalStyling
-	// behaviour. The database and schema are created on first open.
+	// The database itself is created later, on first open.
 	seeded, err := ensureCentralConfig(cfg)
 	if err != nil {
 		return err
@@ -78,7 +76,7 @@ func runInit(cfg *client.Config, command *cli.Command, cwd string) error {
 			path, client.DefaultInstanceName, cfg.Instances[client.DefaultInstanceName].Path)
 	}
 
-	// Resolve the instance (not the project — that is what init decides).
+	// Resolve only the instance; init chooses the project.
 	override := ScopeOverride(command)
 	resolved, err := scope.ResolveInstanceOnly(cwd, cfg, override)
 	if err != nil {
@@ -98,9 +96,8 @@ func runInit(cfg *client.Config, command *cli.Command, cwd string) error {
 	newTicker := command.String("new")
 	explicitProject := override.Project
 
-	// An already-mapped folder prints its mapping and exits 0 — safe to run
-	// speculatively, and useful as a "where am I?" check. Exit 0 rather than
-	// an error matters for scripts that just want to ensure a mapping exists.
+	// A mapped folder prints its mapping and exits 0, so scripts can run
+	// init safely.
 	if !command.Bool("force") && newTicker == "" && explicitProject == "" {
 		if existing, ok := currentMapping(cwd, cfg); ok {
 			printExistingMapping(c, cwd, existing)
@@ -137,9 +134,8 @@ func runInit(cfg *client.Config, command *cli.Command, cwd string) error {
 	}
 }
 
-// runInteractive shows the BubbleTea picker. TM is agent-facing, so when
-// stdout is not a terminal this errors rather than hanging on a prompt no
-// agent can answer.
+// runInteractive shows the project picker. Without a terminal it returns an
+// error, because an agent cannot answer a prompt.
 func runInteractive(c *client.Client, cfg *client.Config, cwd string, resolved client.Resolved) error {
 	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("tm init needs a terminal to show the project picker.\n" +
@@ -181,16 +177,12 @@ func runInteractive(c *client.Client, cfg *client.Config, cwd string, resolved c
 	return writeMapping(cfg, cwd, resolved.Instance, p, result.Created)
 }
 
-// ensureCentralConfig writes ~/.tm/config.yaml on first run: a `local`
-// instance at ~/.tm/local.db, default_instance: local, and the default
-// styling block (so users see in their file exactly what the runtime would
-// do without it). Returns true when it created the instance registry.
-//
-// It never overwrites a user's existing instances.
+// ensureCentralConfig writes ~/.tm/config.yaml on first run, with a `local`
+// default instance and the default styling. It returns true when it created
+// the instances. It never overwrites existing instances.
 func ensureCentralConfig(cfg *client.Config) (bool, error) {
 	if len(cfg.Instances) > 0 {
-		// Instances exist but no default was named — pick one deterministically
-		// so resolution has something to fall back on.
+		// Pick a stable default, so resolution has a fallback.
 		if cfg.DefaultInstance == "" {
 			cfg.DefaultInstance = cfg.InstanceNames()[0]
 			if err := cfg.SaveCentral(); err != nil {

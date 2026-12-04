@@ -1,6 +1,5 @@
-// Package project hosts the `tm project` subcommands: the registry-level
-// operations on projects themselves, as opposed to the task operations that
-// run inside one project.
+// Package project holds the `tm project` subcommands, which manage the
+// projects themselves.
 package project
 
 import "github.com/urfave/cli/v3"

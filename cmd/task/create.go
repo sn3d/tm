@@ -100,8 +100,8 @@ var CreateCmd = &cli.Command{
 			}
 		}
 
-		// References are parsed against the resolved project, so a bare "7"
-		// means "task 7 here" while "BILL/#7" is rejected as cross-project.
+		// A bare "7" means task 7 in this project. CreateTask rejects a ref
+		// to another project, such as "BILL/#7".
 		dependsOn, err := c.ParseRefs(dependsOnRaw)
 		if err != nil {
 			return err
@@ -129,9 +129,7 @@ var CreateCmd = &cli.Command{
 	},
 }
 
-// parseLabels splits the --labels flag value into a slice, sharing the same
-// trim/split logic as --depends-on. Kept as a thin wrapper so call sites
-// remain self-documenting.
+// parseLabels splits the --labels value on commas.
 func parseLabels(raw string) []string {
 	return parseCommaList(raw)
 }

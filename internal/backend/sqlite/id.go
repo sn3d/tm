@@ -6,14 +6,10 @@ import (
 	"strconv"
 )
 
-// nextProjectNumericID returns the next sequential numeric ID within one
-// project. Numbering restarts per project, which is what TM/#1 and BILL/#1
-// coexisting implies — and it is what makes the composite primary key able to
-// fold many old databases together without renumbering anything.
-//
-// The GLOB filter requires a leading digit and forbids any non-digit char, so
-// ULIDs and other mixed-form IDs are excluded from the max. The query runs
-// inside the caller's transaction so the read+write pair stays atomic.
+// nextProjectNumericID returns the next numeric ID in the project.
+// Each project counts from 1, so TM/#1 and BILL/#1 can both exist.
+// The GLOB filter skips IDs that are not all digits, such as ULIDs.
+// Call it in the same transaction as the insert, so the read and write stay atomic.
 func nextProjectNumericID(tx *sql.Tx, project string) (string, error) {
 	const q = `
 		SELECT COALESCE(MAX(CAST(id AS INTEGER)), 0) FROM tasks

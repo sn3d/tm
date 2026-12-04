@@ -21,14 +21,9 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// migrateCmd folds a pre-registry per-directory database under
-// ~/.tm/projects/ (or a filestorage markdown directory) into the target
-// instance's single database. It always acts on the current folder only.
-//
-// Source databases are left untouched on disk. Nothing is deleted, and
-// re-running is safe and incremental: import is keyed on (project, id), so a
-// project already in the target keeps its ticker and gains only the tasks it
-// is missing.
+// migrateCmd imports the legacy data of the current folder into the instance
+// database. It never changes the source data. A re-run is safe: it adds only
+// the tasks that the target project does not have yet.
 var migrateCmd = &cli.Command{
 	Name:  "migrate",
 	Usage: "Fold this folder's legacy per-directory database into the current instance",
@@ -82,14 +77,13 @@ up by running migrate again.`,
 
 // plannedSource is one legacy directory and the project it will become.
 type plannedSource struct {
-	Dir       string // absolute path of the legacy directory
-	Name      string // its base name, e.g. "-Users-zdenkovrabel-unravela-tm"
+	Dir       string // absolute path
+	Name      string // base name, e.g. "-Users-me-src-tm"
 	Kind      legacy.Kind
-	Ticker    string // derived, de-duplicated, canonical
+	Ticker    string // derived, unique, canonical
 	TaskCount int
-	// RepoPath is the folder the sanitised name decodes back to, when that
-	// directory actually exists. Only then is a mapping written — the
-	// sanitisation is lossy, so an unverified guess must not become config.
+	// RepoPath is the folder that Name decodes to, set only if that folder
+	// exists. The decoding is lossy, so a guess must not become a mapping.
 	RepoPath string
 	Skip     bool
 	SkipWhy  string
@@ -110,9 +104,8 @@ func runMigrate(cfg *client.Config, command *cli.Command, cwd string, stdin *os.
 	}
 	cfg.Resolved = resolved
 
-	// The legacy layout keys a database on the sanitised absolute path, so
-	// the cwd (or the nearest ancestor with legacy data) names exactly one
-	// directory to import.
+	// Legacy data is keyed on the sanitised path, so the cwd (or its nearest
+	// ancestor with data) names one directory.
 	dirs, err := scope.LegacyDirsFor(cwd, sourceDir)
 	if err != nil {
 		return err
@@ -165,12 +158,8 @@ func runMigrate(cfg *client.Config, command *cli.Command, cwd string, stdin *os.
 	return importAll(cfg, sources)
 }
 
-// scanDirs inspects the given legacy directories, keeping those that are a
-// recognised TM storage shape and assigning each a ticker. It is the shared
-// body of the whole-root sweep and the single-folder default.
+// scanDirs keeps the dirs that hold TM data and gives each a unique ticker.
 func scanDirs(dirs []string, includeEmpty bool) ([]plannedSource, error) {
-	// used tracks tickers already handed out so duplicates get a numeric
-	// suffix rather than colliding on the primary key.
 	used := map[string]bool{}
 	out := make([]plannedSource, 0, len(dirs))
 	for _, dir := range dirs {
@@ -191,8 +180,6 @@ func scanDirs(dirs []string, includeEmpty bool) ([]plannedSource, error) {
 			s.Ticker = uniqueTicker(name, used)
 			used[s.Ticker] = true
 		}
-		// The sanitised name reverses to a path only approximately, so a
-		// mapping is written only when the decoded directory really exists.
 		if repo := scope.UnsanitizePath(name); repo != "" && dirExists(repo) {
 			s.RepoPath = repo
 		}
@@ -202,9 +189,8 @@ func scanDirs(dirs []string, includeEmpty bool) ([]plannedSource, error) {
 	return out, nil
 }
 
-// uniqueTicker derives a ticker from a legacy directory name, de-duplicating
-// with a numeric suffix. Truncation keeps room for the suffix so "proj1" can
-// never overflow the 15-character limit.
+// uniqueTicker derives a ticker from a legacy directory name. If the ticker
+// is in used, it adds a numeric suffix and stays within client.TickerMaxLen.
 func uniqueTicker(dirName string, used map[string]bool) string {
 	base, ok := client.DeriveTicker(dirName)
 	if !ok {
@@ -259,21 +245,16 @@ func confirm(stdin *os.File) (bool, error) {
 	return answer == "y" || answer == "yes", nil
 }
 
-// importer carries the per-run state of a migrate: the target client and the
-// dependency links deferred until every task exists.
-//
-// State lives on a struct rather than package vars so two runs in one process
-// (the tests do exactly this) cannot leak deps into each other.
+// importer holds the state of one migrate run. It is a struct, not package
+// vars, so two runs in one process (as in tests) do not share state.
 type importer struct {
 	target *client.Client
-	// pending holds dependency lists to write in a second pass. A task may
-	// reference a sibling not yet imported, and task_deps has a foreign key
-	// onto tasks, so the edges go in only after every node exists.
+	// pending holds dependency lists for a second pass. task_deps has a
+	// foreign key onto tasks, so edges go in only after every task exists.
 	pending []pendingDep
-	// existing is the set of bare task ids already in the target project
-	// currently being imported. A re-run must top up a partially migrated
-	// project without overwriting tasks the user has since edited, so a task
-	// whose id is in this set is left alone.
+	// existing holds the bare task ids that the current target project
+	// already has, or nil for a new project. A re-run skips these tasks, so
+	// it does not overwrite the user's edits.
 	existing map[string]bool
 }
 
@@ -301,10 +282,8 @@ func importAll(cfg *client.Config, sources []plannedSource) error {
 		if err != nil {
 			return err
 		}
-		// A project already present means a previous run imported it. The
-		// legacy database may have grown since (an MCP server still writing
-		// to it), so the import continues — keyed on task id, it adds only
-		// what is missing instead of double-writing or bailing out.
+		// An existing project came from an earlier run. The legacy database
+		// can grow after that, so import only the missing tasks.
 		if existing != nil {
 			if err := imp.loadExisting(s.Ticker); err != nil {
 				return err
@@ -338,14 +317,12 @@ func importAll(cfg *client.Config, sources []plannedSource) error {
 		}
 	}
 
-	// Dependency edges go in last, once every task across every imported
-	// project exists.
 	if err := imp.flushPending(); err != nil {
 		return fmt.Errorf("link dependencies: %w", err)
 	}
 
-	// The mapping is worth persisting even when no task was new: a project
-	// imported by an earlier run may still be missing its folder mapping.
+	// Save even if no task was new: an earlier run can leave a folder
+	// without its mapping.
 	if err := cfg.SaveCentral(); err != nil {
 		return err
 	}
@@ -355,10 +332,11 @@ func importAll(cfg *client.Config, sources []plannedSource) error {
 	return nil
 }
 
-// importSource dispatches on the legacy storage shape.
+// importSource creates the project if it is new and imports its tasks. It
+// returns the number of imported tasks.
 func (imp *importer) importSource(s plannedSource) (int, error) {
-	// Only create the project row when it is absent — Save would otherwise
-	// overwrite a display name the user has since set.
+	// Do not save an existing project: Save would overwrite a display name
+	// that the user set.
 	if imp.existing == nil {
 		project := &client.Project{Ticker: s.Ticker, DisplayName: s.Ticker}
 		if err := imp.target.Projects().Save(project); err != nil {
@@ -373,10 +351,9 @@ func (imp *importer) importSource(s plannedSource) (int, error) {
 	}
 }
 
-// importSQLite copies tasks, descriptions and comments out of a legacy
-// database. The source is opened through sqlite.NewBackend on a COPY of the
-// file, so migration 00006 can run against the copy without touching the
-// original — source databases are left untouched on disk.
+// importSQLite imports tasks, descriptions and comments from a legacy
+// database. It opens a scratch copy, because opening runs schema migrations
+// and the original file must not change.
 func (imp *importer) importSQLite(s plannedSource) (int, error) {
 	tmp, err := os.CreateTemp("", "tm-migrate-*.db")
 	if err != nil {
@@ -393,9 +370,8 @@ func (imp *importer) importSQLite(s plannedSource) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("open scratch copy: %w", err)
 	}
-	// The copy has been migrated to the current schema, so its data is
-	// reachable through the normal repositories. Its placeholder project is
-	// whatever 00006 derived; read the tasks out from under it.
+	// Migration 00006 gave the copy a placeholder project, so read the tasks
+	// of every project in it.
 	srcProjects, err := srcBackend.Projects().GetAll(true)
 	if err != nil {
 		return 0, err
@@ -410,16 +386,13 @@ func (imp *importer) importSQLite(s plannedSource) (int, error) {
 		for i := range tasks {
 			t := tasks[i]
 			srcRef := t.ID
-			// GetAll does not join the description; fetch it explicitly so
-			// the body is not silently dropped on import.
+			// GetAll does not load the description.
 			body, err := srcBackend.Descriptions().Get(srcRef)
 			if err != nil {
 				return 0, err
 			}
 			t.Description = body
-			// IDs are preserved — the composite key makes collisions
-			// impossible, which is what makes folding many databases
-			// together tractable.
+			// Keep the id; the (project, id) key prevents collisions.
 			t.ID = client.TaskRef{Project: s.Ticker, ID: srcRef.ID}
 			t.ParentID = requalify(t.ParentID, s.Ticker)
 			for j := range t.DependsOn {
@@ -447,10 +420,7 @@ func (imp *importer) importSQLite(s plannedSource) (int, error) {
 	return count, nil
 }
 
-// importMarkdown parses each .md file through the preserved filestorage
-// parser. This import path is the one piece of filestorage that had to
-// outlive the backend: deleting it before this worked would have orphaned
-// any checked-in markdown tasks.
+// importMarkdown imports the .md task files of a filestorage directory.
 func (imp *importer) importMarkdown(s plannedSource) (int, error) {
 	tasks, err := mdimport.ReadDir(s.Dir)
 	if err != nil {
@@ -493,9 +463,8 @@ func (imp *importer) importMarkdown(s plannedSource) (int, error) {
 	return count, nil
 }
 
-// loadExisting records which task ids the target project already holds, so a
-// re-run imports only what is missing. Archived tasks count as present —
-// re-importing one would resurrect something deliberately put away.
+// loadExisting loads the task ids of the target project into imp.existing.
+// Archived tasks count too, so a re-run does not bring them back.
 func (imp *importer) loadExisting(ticker string) error {
 	tasks, err := imp.target.Backend().Tasks().GetAll(ticker)
 	if err != nil {
@@ -509,9 +478,8 @@ func (imp *importer) loadExisting(ticker string) error {
 	return nil
 }
 
-// saveTask writes a task with its dependency list deferred to flushPending.
-// A task already present in the target is skipped: an incremental re-run
-// adds what is new without overwriting local edits.
+// saveTask writes a task without its dependencies; flushPending adds them
+// later. It returns errTaskExists if the target already has the task.
 func (imp *importer) saveTask(project string, t *client.Task) error {
 	if imp.existing[t.ID.ID] {
 		return errTaskExists
@@ -522,8 +490,7 @@ func (imp *importer) saveTask(project string, t *client.Task) error {
 		return err
 	}
 	if imp.existing != nil {
-		// Keep the set current so a duplicate id inside one source cannot be
-		// written twice.
+		// A duplicate id in one source must not be written twice.
 		imp.existing[t.ID.ID] = true
 	}
 	if len(deps) > 0 {
@@ -532,15 +499,12 @@ func (imp *importer) saveTask(project string, t *client.Task) error {
 	return nil
 }
 
-// errTaskExists reports that a task was already in the target and was left
-// alone. It is a signal, not a failure: the caller moves on to the next task
-// without counting it as imported.
+// errTaskExists means that the target already has the task. It is not a
+// failure: the caller skips the task.
 var errTaskExists = errors.New("task already present")
 
-// flushPending re-saves each task with its dependency list now that every
-// referenced task exists. A dep whose target did not survive the import is
-// dropped rather than failing the whole migration on one dangling reference —
-// the alternative is losing every other task to one bad edge.
+// flushPending saves the deferred dependency lists. It drops a dependency on
+// a missing task, so one bad link does not fail the whole migration.
 func (imp *importer) flushPending() error {
 	for _, p := range imp.pending {
 		t, err := imp.target.Backend().Tasks().GetByID(p.ref)
@@ -569,8 +533,7 @@ func (imp *importer) flushPending() error {
 	return nil
 }
 
-// requalify moves a same-project reference onto the new ticker, preserving
-// the bare number. The zero ref stays zero.
+// requalify moves ref to ticker and keeps its id. A zero ref stays zero.
 func requalify(ref client.TaskID, ticker string) client.TaskID {
 	if ref.IsZero() {
 		return ref
@@ -578,8 +541,7 @@ func requalify(ref client.TaskID, ticker string) client.TaskID {
 	return client.TaskRef{Project: ticker, ID: ref.ID}
 }
 
-// bareRef builds a reference from a bare id string, returning the zero ref
-// for an empty id.
+// bareRef returns ticker/id, or the zero ref for an empty id.
 func bareRef(ticker, id string) client.TaskID {
 	if id == "" {
 		return client.TaskRef{}

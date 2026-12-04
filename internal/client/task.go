@@ -6,34 +6,26 @@ import (
 )
 
 type Task struct {
-	// ID is the fully-qualified reference (project + per-project number).
-	// Tasks are addressed as TICKER/#id.
 	ID            TaskID
 	Subject       string
 	Description   string
 	State         TaskState
 	AssignedAgent string
 	DependsOn     []TaskID
-	// ParentID is the zero TaskRef for a top-level task. Parents are
-	// same-project by definition (see the design doc's non-goals).
+	// ParentID is zero for a top-level task. A parent is always in the same
+	// project.
 	ParentID  TaskID
 	Labels    []string
 	Mode      TaskMode
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// ArchivedAt marks a task as soft-hidden when non-nil. Archive is a
-	// visibility signal independent of State: a `todo` task can be archived
-	// (parked) and a `done` task can stay un-archived (recently shipped).
-	// Dependents of an archived task remain blocked on it — archive does not
-	// change workflow, only what appears in the default lists and inbox.
+	// ArchivedAt hides the task from default lists and the inbox when not
+	// nil. Archive does not change State or dependencies.
 	ArchivedAt *time.Time
 }
 
-// TaskMode is a render/filter hint on a task. It does not change workflow,
-// state transitions, or any backend behavior — only how UIs treat the row.
-// `standard` is the default; `planning` marks a task that represents a plan
-// (typically with children via ParentID) so TUI / filters can render it
-// distinctly.
+// TaskMode tells UIs how to show and filter a task. It does not change the
+// workflow. TaskModePlanning marks a plan, which usually has child tasks.
 type TaskMode string
 
 const (
@@ -41,10 +33,10 @@ const (
 	TaskModePlanning TaskMode = "planning"
 )
 
-// TaskModeDefault is assigned to newly created tasks when no mode is set.
+// TaskModeDefault is the mode of a new task when no mode is set.
 const TaskModeDefault = TaskModeStandard
 
-// TaskModes is the canonical ordered list of valid task modes.
+// TaskModes lists all valid modes.
 var TaskModes = []TaskMode{
 	TaskModeStandard,
 	TaskModePlanning,
@@ -60,8 +52,8 @@ func (m TaskMode) Valid() bool {
 	return false
 }
 
-// ParseTaskMode converts a string into a TaskMode. The empty string maps to
-// TaskModeDefault so callers can pass "" to mean "leave default".
+// ParseTaskMode returns TaskModeDefault for "", and an error for an unknown
+// mode.
 func ParseTaskMode(s string) (TaskMode, error) {
 	if s == "" {
 		return TaskModeDefault, nil
@@ -73,10 +65,8 @@ func ParseTaskMode(s string) (TaskMode, error) {
 	return m, nil
 }
 
-// CreateTaskInput is the parameter bag for Client.CreateTask. Optional
-// fields take their zero value's natural meaning: empty AssignedAgent =
-// unassigned, zero ParentID = top-level, nil DependsOn = no deps, nil
-// Labels = no labels, empty Mode = TaskModeDefault.
+// CreateTaskInput holds the fields for Client.CreateTask. A zero field means
+// "not set": no assignee, no parent, no dependencies, no labels, default mode.
 type CreateTaskInput struct {
 	Subject       string
 	Description   string
@@ -87,10 +77,9 @@ type CreateTaskInput struct {
 	Mode          TaskMode
 }
 
-// EditTaskInput is the parameter bag for Client.EditTask. Edit semantics are
-// REPLACE: every field is written verbatim (e.g. passing a nil Labels clears
-// the label list). Callers wanting partial-edit semantics must read the
-// task, merge their changes, and pass the merged values.
+// EditTaskInput holds the fields for Client.EditTask. EditTask replaces every
+// field, so a nil Labels clears the labels. To change only some fields, read
+// the task first and pass the merged values.
 type EditTaskInput struct {
 	Subject       string
 	Description   string
@@ -103,45 +92,32 @@ type EditTaskInput struct {
 }
 
 type TasksRepository interface {
-	// Save inserts or updates a task in the given project. When t.ID.ID is
-	// empty the repository assigns the next per-project number and writes the
-	// full ref back into t.ID. When t.ID is set the existing row is replaced.
-	// The repository stamps t.CreatedAt on insert (preserved across updates)
-	// and t.UpdatedAt on every save, writing both back into the struct.
-	//
-	// The task's description is written to task_descriptions in the same
-	// transaction, so a Save is atomic across both tables.
+	// Save inserts the task when t.ID.ID is empty, and writes the new ref
+	// into t.ID. Otherwise it replaces the task. It keeps CreatedAt from the
+	// insert and sets UpdatedAt on every save. It saves the task and its
+	// description together in one transaction.
 	Save(project string, t *Task) (err error)
 
-	// GetByID returns the task the ref addresses, or (nil, nil) when no such
-	// row exists. Description IS populated — this is the detail-view path.
+	// GetByID returns (nil, nil) when the task does not exist. It fills
+	// Description.
 	GetByID(ref TaskID) (t *Task, err error)
 
-	// GetAll returns every task in the project ordered by UpdatedAt
-	// descending (most recently changed first), with ID as a tiebreaker.
-	//
-	// Description is NOT populated — use GetByID for a task's body. List and
-	// board views render subject, state and labels; joining every
-	// description body to draw a board is waste.
+	// GetAll returns all tasks in the project, newest UpdatedAt first, then
+	// by ID. It does not fill Description, because lists do not need it.
 	GetAll(project string) (t []Task, err error)
 
-	// GetByParent returns tasks whose ParentID matches the given ref,
-	// ordered like GetAll. Pass a ref with an empty ID (but a set Project)
-	// to list that project's top-level tasks.
-	//
-	// Description is NOT populated, for the same reason as GetAll.
+	// GetByParent returns the children of parentRef, sorted like GetAll.
+	// A ref with only Project set returns the top-level tasks. It does not
+	// fill Description.
 	GetByParent(parentRef TaskID) (t []Task, err error)
 }
 
-// DescriptionsRepository persists task markdown bodies, one row per task,
-// created lazily: a task with no description has no row and reads back "".
-// Keeping prose out of the hot `tasks` table is what lets list and board
-// queries stay narrow.
+// DescriptionsRepository stores task descriptions (markdown) apart from the
+// tasks, so list queries stay small. A task with no description has no row.
 type DescriptionsRepository interface {
-	// Get returns the task's description body, or "" when no row exists.
+	// Get returns "" when the task has no description.
 	Get(ref TaskID) (body string, err error)
-	// Set writes (or clears) the description. Writing "" deletes the row
-	// rather than storing an empty body, keeping the lazy-row invariant.
+	// Set with "" deletes the row.
 	Set(ref TaskID, body string) (err error)
 }
 
@@ -149,9 +125,8 @@ type DescriptionsRepository interface {
 type TaskState string
 
 const (
-	// TaskStateDraft is the initial "shaping it" state — typically used by
-	// planning-mode tasks before they're handed off, but available to any
-	// task. Category: open.
+	// TaskStateDraft is for a task that is not ready to start, such as a
+	// plan in progress.
 	TaskStateDraft      TaskState = "draft"
 	TaskStateTodo       TaskState = "todo"
 	TaskStateInProgress TaskState = "in_progress"
@@ -161,10 +136,10 @@ const (
 	TaskStateCancelled  TaskState = "cancelled"
 )
 
-// TaskStateDefault is assigned to newly created tasks.
+// TaskStateDefault is the state of a new task.
 const TaskStateDefault = TaskStateTodo
 
-// TaskStates is the canonical ordered list of valid task states.
+// TaskStates lists all valid states, in a fixed order.
 var TaskStates = []TaskState{
 	TaskStateDraft,
 	TaskStateTodo,
@@ -200,8 +175,7 @@ func (s TaskState) Category() Category {
 	return CategoryOpen
 }
 
-// ParseTaskState converts a string into a TaskState, returning an error for
-// values that are not in TaskStates.
+// ParseTaskState returns an error when s is not in TaskStates.
 func ParseTaskState(s string) (TaskState, error) {
 	ts := TaskState(s)
 	if !ts.Valid() {
@@ -219,11 +193,10 @@ const (
 	ArchivedAll    ArchivedFilter = "all"      // include both
 )
 
-// ArchivedFilterDefault is what callers pass when they have no opinion.
+// ArchivedFilterDefault hides archived tasks.
 const ArchivedFilterDefault = ArchivedActive
 
-// ParseArchivedFilter parses the user-facing string form. The empty string
-// maps to the default so "no flag set" reads as "active only".
+// ParseArchivedFilter returns ArchivedFilterDefault for "".
 func ParseArchivedFilter(s string) (ArchivedFilter, error) {
 	if s == "" {
 		return ArchivedFilterDefault, nil
@@ -236,7 +209,6 @@ func ParseArchivedFilter(s string) (ArchivedFilter, error) {
 	return "", fmt.Errorf("invalid archived filter: %q (want active|archived|all)", s)
 }
 
-// keep applies an ArchivedFilter predicate to a single task.
 func (f ArchivedFilter) keep(t Task) bool {
 	switch f {
 	case ArchivedOnly:

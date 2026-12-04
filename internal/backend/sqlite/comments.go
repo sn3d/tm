@@ -13,10 +13,8 @@ type commentsRepository struct {
 	db *sql.DB
 }
 
-// Add inserts a comment for the task the ref addresses. The repository
-// assigns a fresh ULID and stamps CreatedAt when the caller left it zero,
-// writing both back into c. The task must exist; otherwise the foreign-key
-// constraint surfaces an error.
+// Add stores a comment on the task. If c.ID or c.CreatedAt is empty,
+// Add sets it in c. It returns an error if the task does not exist.
 func (cr *commentsRepository) Add(ref client.TaskID, c *client.Comment) error {
 	if ref.Project == "" || ref.ID == "" {
 		return fmt.Errorf("add comment: incomplete task reference %q", ref)
@@ -36,10 +34,9 @@ func (cr *commentsRepository) Add(ref client.TaskID, c *client.Comment) error {
 	return nil
 }
 
-// GetForTask returns every comment attached to the given task, oldest first.
-// Ordering is by the explicit created_at with the ULID breaking ties: rows
-// merged from several databases (see `tm migrate`) have no meaningful
-// cross-source ULID order, which is why the column exists.
+// GetForTask returns the task's comments, oldest first.
+// It sorts by created_at, not by ULID, because rows that `tm migrate`
+// merged from other databases have no useful ULID order.
 func (cr *commentsRepository) GetForTask(ref client.TaskID) ([]client.Comment, error) {
 	if ref.Project == "" || ref.ID == "" {
 		return []client.Comment{}, nil

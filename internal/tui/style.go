@@ -1,8 +1,5 @@
-// Package tui's style.go owns the user-overridable rendering palette for
-// task states and labels. The Resolver layers the loaded config.Styling on
-// top of built-in defaults so callers always get a usable Style — empty
-// fields in the config fall through to the defaults; missing labels fall
-// through to LabelsDefault.
+// Package tui holds shared terminal rendering helpers: state and label
+// badges, table padding, and markdown output.
 package tui
 
 import (
@@ -13,10 +10,8 @@ import (
 	"github.com/sn3d/tm/internal/client"
 )
 
-// DefaultStyling returns the built-in palette. Used as the runtime fallback
-// AND as the seed for `tm init`'s generated taskmanager.yaml, so users see
-// the same defaults in their file as the binary uses when the file is
-// missing.
+// DefaultStyling returns the built-in palette. `tm init` also writes it to
+// the config file, so the file shows the same defaults that the binary uses.
 func DefaultStyling() client.Styling {
 	return client.Styling{
 		States: map[string]client.Style{
@@ -37,21 +32,17 @@ func DefaultStyling() client.Styling {
 	}
 }
 
-// Resolver renders state and label badges with user-overridable styling.
-// Build one per *client.Client (or per command) via NewResolver. Safe to
-// reuse across rows; no mutation after construction.
+// Resolver renders state and label badges with user styling on top of
+// DefaultStyling. It does not change after NewResolver, so it is safe to reuse.
 type Resolver struct {
 	states        map[string]client.Style
 	labels        map[string]client.Style
 	labelsDefault client.Style
-	// unknownState is the fallback used for an unrecognized state string.
-	unknownState client.Style
+	unknownState  client.Style // for state names not in states
 }
 
-// NewResolver layers user on top of DefaultStyling using the same rules as
-// mergeStyling in the config layer: per-key replacement for maps, per-field
-// fallback within a Style. A zero-value user is fine and yields the
-// built-in palette unchanged.
+// NewResolver puts user on top of DefaultStyling. A non-empty field in user
+// wins over the default field. A zero user gives the built-in palette.
 func NewResolver(user client.Styling) *Resolver {
 	def := DefaultStyling()
 	merged := overlay(def, user)
@@ -63,10 +54,8 @@ func NewResolver(user client.Styling) *Resolver {
 	}
 }
 
-// overlay is the renderer-side equivalent of mergeStyling. It's duplicated
-// rather than reusing client.mergeStyling because we want all "fall through
-// to default" logic in one package; the client merge only combines layers
-// of user config without knowing what the built-in defaults are.
+// overlay copies the rules of client.mergeStyling. The client merge does not
+// know the built-in defaults, so the default fallback stays in this package.
 func overlay(def, user client.Styling) client.Styling {
 	out := client.Styling{
 		States:        copyStyleMap(def.States),
@@ -107,8 +96,7 @@ func mergeOver(base, over client.Style) client.Style {
 	return base
 }
 
-// nonEmpty returns a if any field is set, else b. Used to make sure the
-// LabelsDefault always has something — even if the user clears it in YAML.
+// nonEmpty returns a if any field is set, else b.
 func nonEmpty(a, b client.Style) client.Style {
 	if a.Icon != "" || a.Color != "" {
 		return a
@@ -116,9 +104,8 @@ func nonEmpty(a, b client.Style) client.Style {
 	return b
 }
 
-// StateBadge renders "<icon> <state>" colored per the resolved style. For
-// unrecognized states it falls back to a "❓ <state>" badge in gray —
-// the renderer never returns the empty string.
+// StateBadge renders "<icon> <state>" in the state color. An unknown state
+// gets a gray "❓ <state>" badge.
 func (r *Resolver) StateBadge(s client.TaskState) string {
 	st, ok := r.states[string(s)]
 	if !ok {
@@ -127,8 +114,8 @@ func (r *Resolver) StateBadge(s client.TaskState) string {
 	return applyColor(st.Color, st.Icon+" "+string(s))
 }
 
-// LabelBadge renders "<icon> <name>" for a single label, using the
-// per-label style if present, otherwise LabelsDefault.
+// LabelBadge renders "<icon> <name>" for one label. A label without its own
+// style uses LabelsDefault.
 func (r *Resolver) LabelBadge(name string) string {
 	st, ok := r.labels[name]
 	if !ok {
@@ -141,10 +128,8 @@ func (r *Resolver) LabelBadge(name string) string {
 	return applyColor(st.Color, text)
 }
 
-// StateText renders just the colored state name, no icon. Used in places
-// where emoji width would break alignment — multi-cell glyphs render
-// inconsistently in some terminals (e.g. iTerm in certain modes) and a
-// fixed-width grid can't recover from that.
+// StateText renders the colored state name without the icon. Use it in
+// fixed-width grids: some terminals draw emoji with an unexpected width.
 func (r *Resolver) StateText(s client.TaskState) string {
 	st, ok := r.states[string(s)]
 	if !ok {
@@ -153,8 +138,7 @@ func (r *Resolver) StateText(s client.TaskState) string {
 	return applyColor(st.Color, string(s))
 }
 
-// LabelText renders just the colored label name, no icon. Companion to
-// StateText for grids that can't tolerate emoji-width variance.
+// LabelText renders the colored label name without the icon, like StateText.
 func (r *Resolver) LabelText(name string) string {
 	st, ok := r.labels[name]
 	if !ok {
@@ -163,8 +147,7 @@ func (r *Resolver) LabelText(name string) string {
 	return applyColor(st.Color, name)
 }
 
-// LabelsText renders multiple labels as icon-less colored names joined by
-// ", ". Companion to LabelsBadge.
+// LabelsText joins LabelText values with ", ". No labels give a dim em-dash.
 func (r *Resolver) LabelsText(names []string) string {
 	if len(names) == 0 {
 		return Dash("")
@@ -176,8 +159,7 @@ func (r *Resolver) LabelsText(names []string) string {
 	return strings.Join(parts, ", ")
 }
 
-// LabelsBadge renders multiple labels joined by ", ". Used by the LABELS
-// column in `tm list`. Empty input returns the dim em-dash via Dash.
+// LabelsBadge joins LabelBadge values with ", ". No labels give a dim em-dash.
 func (r *Resolver) LabelsBadge(names []string) string {
 	if len(names) == 0 {
 		return Dash("")
@@ -189,10 +171,9 @@ func (r *Resolver) LabelsBadge(names []string) string {
 	return strings.Join(parts, ", ")
 }
 
-// applyColor turns a color name (or hex) into a wrapped string. Names go
-// through fatih/color, hex through lipgloss so truecolor terminals get the
-// exact shade and lesser terminals get a graceful fallback. An empty color
-// returns the text unchanged.
+// applyColor colors text by a color name or a "#rrggbb" hex value. Hex goes
+// through lipgloss, which picks the nearest color on terminals without
+// truecolor. An empty or unknown name returns text unchanged.
 func applyColor(name, text string) string {
 	if text == "" {
 		return ""
@@ -235,7 +216,6 @@ func applyColor(name, text string) string {
 	case "bright_white":
 		return color.HiWhiteString("%s", text)
 	}
-	// Unknown color name → no color rather than an error; the value still
-	// renders so a typo doesn't blank out the badge.
+	// A typo in a color name must not hide the badge.
 	return text
 }

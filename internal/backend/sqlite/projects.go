@@ -13,13 +13,9 @@ type projectsRepository struct {
 	db *sql.DB
 }
 
-// Save inserts or updates a project. The ticker is canonicalised here as well
-// as by the caller — the table carries a CHECK (ticker = lower(ticker))
-// constraint, so an uncanonicalised value would be rejected by the database
-// rather than silently stored.
-//
-// CreatedAt is stamped on insert and preserved across updates; UpdatedAt is
-// refreshed on every save. Both are written back into p.
+// Save inserts or updates a project. It writes the canonical ticker,
+// CreatedAt, and UpdatedAt back into p. An update keeps the stored CreatedAt.
+// An empty DisplayName becomes the ticker.
 func (pr *projectsRepository) Save(p *client.Project) error {
 	canon, err := client.CanonicalTicker(p.Ticker)
 	if err != nil {
@@ -64,8 +60,8 @@ func (pr *projectsRepository) Save(p *client.Project) error {
 	return nil
 }
 
-// GetByTicker returns the project, or (nil, nil) when absent. The input is
-// canonicalised, so "TM" and "tm" resolve to the same row.
+// GetByTicker returns the project, or (nil, nil) if it does not exist.
+// The ticker is not case-sensitive.
 func (pr *projectsRepository) GetByTicker(ticker string) (*client.Project, error) {
 	canon, err := client.CanonicalTicker(ticker)
 	if err != nil {
@@ -93,10 +89,8 @@ func (pr *projectsRepository) GetByTicker(ticker string) (*client.Project, error
 	return &p, nil
 }
 
-// GetAll returns projects ordered by ticker. Archived projects are excluded
-// unless includeArchived is set — archive is what hides a project from
-// pickers and lists, chosen over delete because destroying a project would
-// destroy its tasks, comments and journal.
+// GetAll returns projects sorted by ticker. It skips archived projects
+// unless includeArchived is true.
 func (pr *projectsRepository) GetAll(includeArchived bool) ([]client.Project, error) {
 	q := `SELECT ticker, display_name, name, created_at, updated_at, archived_at FROM projects`
 	if !includeArchived {
@@ -133,10 +127,8 @@ func (pr *projectsRepository) GetAll(includeArchived bool) ([]client.Project, er
 	return out, nil
 }
 
-// TaskCounts returns active (non-archived) task counts keyed by canonical
-// ticker, for the `tm init` picker and `tm project list`. Projects with no
-// tasks are absent from the map rather than present with a zero — callers
-// read a missing key as zero anyway.
+// TaskCounts returns the number of non-archived tasks for each ticker.
+// A project with no tasks has no key in the map.
 func (pr *projectsRepository) TaskCounts() (map[string]int, error) {
 	const q = `SELECT project_id, COUNT(*) FROM tasks
 		WHERE archived_at IS NULL GROUP BY project_id`

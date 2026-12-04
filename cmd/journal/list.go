@@ -26,8 +26,7 @@ var listCmd = &cli.Command{
 	Action: func(ctx context.Context, command *cli.Command) error {
 		cfg := ctx.Value(client.CfgKey).(*client.Config)
 		all := command.Bool("all")
-		// --all spans every project in the resolved instance, so it needs a
-		// connection but not a bound project.
+		// --all reads every project in the instance, so it needs no project.
 		var c *client.Client
 		var err error
 		if all {
@@ -75,8 +74,8 @@ var listCmd = &cli.Command{
 			return nil
 		}
 
-		// Repository returns newest-first so --limit selects the N most recent;
-		// flip to oldest-at-top here so the printed output reads like a log.
+		// The repository returns newest first, so --limit keeps the newest.
+		// Print oldest first, like a log.
 		for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
 			events[i], events[j] = events[j], events[i]
 		}
@@ -97,9 +96,8 @@ var listCmd = &cli.Command{
 	},
 }
 
-// targetLabel produces the task column. In a cross-project listing the
-// qualified TICKER/#id form is used so the reader can tell which repo an
-// entry came from; a single-project listing keeps the shorter bare form.
+// targetLabel renders the task column. A cross-project listing uses the
+// qualified ref, so the reader sees the project.
 func targetLabel(e client.Event, qualified bool) string {
 	if e.TaskID.IsZero() {
 		return "-"
@@ -110,9 +108,8 @@ func targetLabel(e client.Event, qualified bool) string {
 	return "task " + e.TaskID.ID
 }
 
-// verbFromKind strips the "task." prefix so the column reads
-// "state_changed" rather than "task.state_changed" — the target column
-// already shows which entity it is.
+// verbFromKind drops the "task." prefix, because the target column already
+// shows the entity.
 func verbFromKind(k client.EventKind) string {
 	s := string(k)
 	if i := strings.Index(s, "."); i >= 0 {
@@ -121,8 +118,8 @@ func verbFromKind(k client.EventKind) string {
 	return s
 }
 
-// summary renders the kind-specific payload as a single line. Best-effort:
-// unknown shapes fall through to a JSON-ish dump.
+// summary renders the event payload as one line. It returns "" for an
+// unknown kind.
 func summary(e client.Event) string {
 	switch e.Kind {
 	case client.EventTaskStateChanged, client.EventTaskAssigned,
@@ -164,7 +161,7 @@ func strOrDash(v any) string {
 func listOrDash(v any) string {
 	arr, ok := v.([]any)
 	if !ok {
-		// also handle []string after a round-trip through the in-memory backend
+		// A payload not decoded from JSON can hold a []string.
 		if ids, ok := v.([]string); ok {
 			if len(ids) == 0 {
 				return "—"

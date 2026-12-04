@@ -12,56 +12,40 @@ import (
 	"github.com/sn3d/tm/internal/tui"
 )
 
-// LoadFunc returns the slice of tasks the board should show. It is called
-// at startup and after every state-changing action so filters (--mine,
-// --parent, --archived) apply uniformly across reloads. Any error is
-// shown to the user as a footer message; the UI keeps running.
+// LoadFunc returns the tasks that the board shows. The board calls it at
+// start and after each change, so it must apply the filters itself.
+// An error shows in the footer and the board keeps running.
 type LoadFunc func() ([]client.Task, error)
 
-// MoveFunc transitions a task to a new state. Called by the move keys.
-// On success the runtime triggers a reload via LoadFunc; on error the
-// message surfaces in the footer.
+// MoveFunc sets a new state on a task. After success the board reloads.
+// An error shows in the footer.
 type MoveFunc func(id client.TaskID, to client.TaskState) error
 
-// LoadDetailFunc fetches the freshest version of a task plus its comments
-// and direct child tasks. The detail view re-invokes this after every
-// mutation (state move, new comment, description edit) so the on-screen
-// detail always matches storage.
+// LoadDetailFunc returns a task with its comments and direct child tasks.
+// The detail view calls it again after each change.
 type LoadDetailFunc func(id client.TaskID) (TaskDetail, error)
 
-// CommentFunc posts a new comment on a task. The detail view triggers it
-// after the user submits the comment textarea.
+// CommentFunc adds a comment to a task.
 type CommentFunc func(id client.TaskID, body string) error
 
-// ArchiveFunc soft-archives a task. The board cascades to descendants by
-// default — matching the `tm archive` CLI — so an archive on the board
-// hides the same set of tasks the CLI would hide. The returned count is
-// the number of cascaded descendants (0 if archive was a no-op or only
-// the named task was affected); the footer reports it so users see
-// whether children went with the parent. Errors surface in the footer.
+// ArchiveFunc archives a task and its descendants, as `tm archive` does.
+// It returns the number of archived descendants, which the footer shows.
 type ArchiveFunc func(id client.TaskID) (cascaded int, err error)
 
-// EditTaskFunc opens the task in the user's $EDITOR and saves the result.
-// It returns a tea.Cmd so the runtime can stop the TUI while the editor
-// runs. The Cmd sends TaskEditedMsg on success and ErrorMsg on failure.
-// See cmd/board for the wiring.
+// EditTaskFunc opens the task in $EDITOR and saves the result. It returns
+// a tea.Cmd, so that the TUI can stop while the editor runs. The Cmd must
+// send TaskEditedMsg on success and ErrorMsg on failure.
 type EditTaskFunc func(id client.TaskID) tea.Cmd
 
-// TaskDetail is the read-side aggregate for the detail view. Tasks +
-// comments + subtasks come from three different client calls; the LoadDetail
-// closure stitches them so the view sees one consistent snapshot.
+// TaskDetail is the data for the detail view.
 type TaskDetail struct {
 	Task     client.Task
 	Comments []client.Comment
 	Subtasks []client.Task
 }
 
-// viewMode is the top-level UI mode dispatch. Each mode owns its
-// keybindings and View shape; the Update switch routes by mode so a
-// keystroke means different things in different contexts without
-// per-case guards. The help modal is orthogonal — it's a bool on the
-// Model, not a mode, because it overlays whatever's underneath rather
-// than replacing it.
+// viewMode selects the keys and the screen. Help is not a mode, because it
+// can open on top of each mode.
 type viewMode int
 
 const (
@@ -70,9 +54,7 @@ const (
 	viewCommentInput
 )
 
-// Model is the bubbletea state for `tm board`. Constructed by NewModel and
-// passed to tea.NewProgram. Pure-function transitions live in Update; the
-// View renders the current model to a string.
+// Model is the BubbleTea model for `tm board`. Create it with NewModel.
 type Model struct {
 	resolver   *tui.Resolver
 	load       LoadFunc
@@ -82,56 +64,36 @@ type Model struct {
 	editTask   EditTaskFunc
 	archive    ArchiveFunc
 
-	// Layout, updated on WindowSizeMsg. Zero on first frame; View tolerates
-	// that by falling back to a sensible default width.
-	width, height int
+	width, height int // zero until the first WindowSizeMsg
 
-	// Source-of-truth task slice; reloaded into here on every refresh.
-	tasks []client.Task
-	// grouped[colIdx] = []client.Task in left-to-right column order.
-	// Re-derived from tasks on every reload so the selection logic and
-	// the renderer agree on what's where.
-	grouped [][]client.Task
+	tasks   []client.Task
+	grouped [][]client.Task // tasks per column, rebuilt on each reload
 
-	// colIdx is the focused column (0..3); rowIdx is the focused card
-	// within that column. Both clamp to valid ranges in Update so View
-	// can index without bounds checks.
-	colIdx, rowIdx int
+	colIdx, rowIdx int // focused column and card
 
-	// scrollOff[colIdx] is the index of the first visible card in that
-	// column — the top of the scrolling window. Columns taller than the
-	// terminal show only a slice starting here; navigating past the window
-	// edge in focusRow slides this offset so the selected card stays on
-	// screen. Re-derived to a len(columns) slice on every reload.
+	// scrollOff[i] is the first visible card in column i.
 	scrollOff []int
 
-	// mode dispatches Update + View. See viewMode for the meaning.
 	mode viewMode
 
-	// detail is the loaded snapshot when in viewDetail / viewCommentInput.
-	// detailScroll is the row offset into the detail content (j/k scroll).
-	detail       TaskDetail
+	detail       TaskDetail // valid in viewDetail and viewCommentInput
 	detailScroll int
 
-	// commentInput is the textarea used for new comments in viewCommentInput
-	// mode. Initialised lazily on the first `c` keystroke.
+	// commentInput is a zero value until the first `c` key. Do not call
+	// Reset on the zero value: it panics.
 	commentInput textarea.Model
 
-	// showHelp is the single modal flag. When true, navigation keys are
-	// inert; only the help-close keys do anything. See HANDLING_KEYS in
-	// Update for the input-lockout pattern.
+	// showHelp blocks all keys except the keys that close help.
 	showHelp bool
 
-	// status is the footer line — error messages, last action confirmation.
-	// Cleared on every successful Update where it would otherwise stale.
+	// status is the footer message: an error or the last action. A load
+	// of tasks or of the detail clears it.
 	status string
 }
 
-// NewModel constructs the initial model. The caller supplies the resolver
-// (built from cfg.Styling) and the load/move closures (built around the
-// configured filters and the *client.Client). loadDetail, addComment and
-// editTask power the detail view; any of the three may be nil for
-// callers wanting a read-only board with no detail view (tests do this).
+// NewModel returns the start model. load and move must not be nil.
+// loadDetail, addComment, editTask and archive can be nil; then the board
+// ignores their keys. A nil loadDetail turns off the detail view.
 func NewModel(
 	resolver *tui.Resolver,
 	load LoadFunc,
@@ -152,16 +114,15 @@ func NewModel(
 	}
 }
 
-// keyBinding pairs a set of key strings with their help text. The Update
-// switch and the help modal both read from this slice so there's only one
-// place to add a new key.
+// keyBinding pairs keys with their help text for the help modal. Update and
+// renderFooter do not read it, so a new key must be added there too.
 type keyBinding struct {
 	keys []string
 	help string
 }
 
-// boardKeys is the registry for the board view. The leftmost key in each
-// entry is the canonical name shown in help; the rest are aliases.
+// boardKeys lists the board view keys. The first key in each entry is the
+// main name; the others are aliases.
 var boardKeys = []keyBinding{
 	{keys: []string{"←", "h"}, help: "focus previous column"},
 	{keys: []string{"→", "l"}, help: "focus next column"},
@@ -176,7 +137,7 @@ var boardKeys = []keyBinding{
 	{keys: []string{"q", "ctrl+c"}, help: "quit"},
 }
 
-// detailKeys is the registry for the detail view.
+// detailKeys lists the detail view keys.
 var detailKeys = []keyBinding{
 	{keys: []string{"←", "esc"}, help: "back to board"},
 	{keys: []string{"↑", "k"}, help: "scroll up"},
@@ -191,13 +152,13 @@ var detailKeys = []keyBinding{
 	{keys: []string{"q", "ctrl+c"}, help: "quit"},
 }
 
-// commentInputKeys is the registry for the comment-input modal.
+// commentInputKeys lists the comment modal keys.
 var commentInputKeys = []keyBinding{
 	{keys: []string{"ctrl+s", "ctrl+enter"}, help: "submit comment"},
 	{keys: []string{"esc"}, help: "discard and return"},
 }
 
-// Messages — the only mechanism by which async results re-enter the model.
+// Messages bring the results of async commands back into Update.
 
 type tasksLoadedMsg struct {
 	tasks []client.Task
@@ -213,22 +174,16 @@ type detailLoadedMsg struct {
 
 type commentSubmittedMsg struct{}
 
-// taskArchivedMsg flows back from archiveCmd. The Update handler treats
-// this like a successful state mutation: set status, reload the board,
-// and (if we were in detail/comment mode) pop back to the board because
-// the archived task is no longer in the default view.
 type taskArchivedMsg struct{ cascaded int }
 
-// ErrorMsg is the public error signal — closures in cmd/board surface
-// errors by returning this so the board's Update can route them through
-// the same status-line plumbing as internal errors.
+// ErrorMsg carries an error from a caller command, for example the
+// EditTaskFunc command. The footer shows it.
 type ErrorMsg struct{ Err error }
 
-// TaskEditedMsg is the public success signal from the task editor closure.
+// TaskEditedMsg tells the board that EditTaskFunc saved the task.
 type TaskEditedMsg struct{}
 
-// Init is the first command tea runs. We kick off the initial task load
-// so the UI starts populated.
+// Init starts the first task load.
 func (m Model) Init() tea.Cmd {
 	return loadCmd(m.load)
 }
@@ -281,12 +236,8 @@ func archiveCmd(archive ArchiveFunc, id client.TaskID) tea.Cmd {
 	}
 }
 
-// Update is the heart of the model. Every message routes through here; the
-// returned Model is the next state, and the returned Cmd (if any) schedules
-// async follow-up work. Mode-agnostic messages (size, errors, reload
-// results) are handled at the top. KeyMsg dispatches to a per-mode handler
-// so a keystroke can mean different things in board vs. detail vs. comment
-// input without per-case guards.
+// Update handles messages for all modes. It sends a key to the handler of
+// the current mode.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -295,8 +246,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.commentInput.Focused() {
 			m.commentInput.SetWidth(commentTextareaWidth(m.width))
 		}
-		// A resize changes how many cards fit per column; re-clamp the
-		// windows so the selection stays visible at the new capacity.
+		// A resize changes the capacity, so keep the selection visible.
 		m.syncScroll()
 		return m, nil
 
@@ -313,8 +263,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case cardMovedMsg:
 		m.status = "moved"
-		// In detail mode we also need the detail snapshot to reflect the
-		// new state — re-fetch alongside the board reload.
+		// The detail view must also show the new state.
 		if m.mode == viewDetail || m.mode == viewCommentInput {
 			return m, tea.Batch(loadCmd(m.load), loadDetailCmd(m.loadDetail, m.detail.Task.ID))
 		}
@@ -337,18 +286,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, loadDetailCmd(m.loadDetail, m.detail.Task.ID)
 
 	case taskArchivedMsg:
-		// Archived tasks are hidden from the default board view, so pop
-		// back to the board regardless of where the action was triggered
-		// — leaving the detail view open on a task the next reload will
-		// drop would be confusing. Only touch the textarea if it was
-		// actually initialised (entering comment-input mode is what
-		// constructs it) — calling Reset on a zero-value textarea
-		// panics inside its viewport.
+		// Go back to the board, because the next reload hides the task.
 		if msg.cascaded > 0 {
 			m.status = fmt.Sprintf("archived (+ %d descendants)", msg.cascaded)
 		} else {
 			m.status = "archived"
 		}
+		// Only this mode has a real textarea; Reset on the zero value panics.
 		if m.mode == viewCommentInput {
 			m.commentInput.Reset()
 			m.commentInput.Blur()
@@ -367,9 +311,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		// Help overlays every mode. The single lockout branch handles
-		// both opening (any key except the closers is inert while open)
-		// and closing.
+		// While help is open, only the close keys work.
 		if m.showHelp {
 			switch msg.String() {
 			case "?", "esc", "q":
@@ -389,7 +331,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateBoard handles keys when the kanban board is the active view.
 func (m Model) updateBoard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
@@ -434,8 +375,6 @@ func (m Model) updateBoard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateDetail handles keys when the detail view is active. Move keys still
-// work here so users can shift state without bouncing back to the board.
 func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
@@ -483,9 +422,7 @@ func (m Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateCommentInput handles keys while the comment textarea is focused.
-// Most keys feed straight into the textarea; we capture submit (ctrl+s,
-// ctrl+enter) and cancel (esc).
+// updateCommentInput sends all keys to the textarea, except submit and esc.
 func (m Model) updateCommentInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
@@ -506,15 +443,12 @@ func (m Model) updateCommentInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// moveDetail is the detail-view equivalent of moveSelected — same target
-// math, but the move applies to the currently-detailed task rather than
-// the board's selection cursor.
+// moveDetail is moveSelected for the task in the detail view.
 func (m Model) moveDetail(dir int) (tea.Model, tea.Cmd) {
 	t := m.detail.Task
 	if t.ID.IsZero() {
 		return m, nil
 	}
-	// Find which column the current state belongs to.
 	from := -1
 	for i, col := range columns {
 		for _, s := range col.States {
@@ -535,14 +469,8 @@ func (m Model) moveDetail(dir int) (tea.Model, tea.Cmd) {
 	return m, moveCmd(m.move, t.ID, columns[target].Header)
 }
 
-// focusColumn moves focus by `step` columns (typically ±1), skipping any
-// empty columns along the way so the focus marker never disappears into a
-// lane with no cards. If every column in the requested direction is empty
-// the cursor stays where it is — emptiness shouldn't push the user past
-// the edge.
-//
-// rowIdx is clamped to the new column's card count so an inherited row
-// from a taller previous column doesn't index out of bounds.
+// focusColumn moves focus one column in the direction of step. It skips
+// empty columns. If all columns in that direction are empty, focus stays.
 func (m *Model) focusColumn(step int) {
 	if step == 0 {
 		return
@@ -563,14 +491,10 @@ func (m *Model) focusColumn(step int) {
 		}
 		idx += dir
 	}
-	// No non-empty column in this direction — leave focus untouched so
-	// the user can tell the input was a no-op.
 }
 
-// focusRow moves within the current column, clamping to the column's card
-// count. Selection wraps neither up nor down — at the top, `up` is a no-op.
-// After moving, syncScroll slides the column's window so the newly focused
-// card stays visible.
+// focusRow selects card idx in the current column. It clamps idx and does
+// not wrap.
 func (m *Model) focusRow(idx int) {
 	cards := m.grouped[m.colIdx]
 	if len(cards) == 0 {
@@ -587,26 +511,14 @@ func (m *Model) focusRow(idx int) {
 	m.syncScroll()
 }
 
-// syncScroll adjusts the focused column's scroll offset so the selected card
-// (rowIdx) falls inside the visible window of `capacity` cards. When the
-// selection moves above the window the offset follows it up; below, the
-// window slides down so the selection sits on the last visible row. Offsets
-// for non-focused columns are left as-is (their selection isn't moving) but
-// re-clamped so a shrunk card count can't leave a stale offset past the end.
-// Safe to call with an unset height — visibleCardCapacity floors capacity at
-// 1 and View passes the same height, so the on-screen window always matches.
+// syncScroll keeps all scroll offsets in range and moves the focused
+// column's window so the selected card is visible.
 func (m *Model) syncScroll() {
 	if m.scrollOff == nil {
 		m.scrollOff = make([]int, len(columns))
 	}
-	// grouped is empty until the first tasksLoadedMsg. A WindowSizeMsg can
-	// arrive before that (bubbletea sends one at startup, ahead of the async
-	// load), so bail rather than index m.grouped out of range — the offsets
-	// stay at their zero value and get synced once tasks arrive.
-	// grouped is empty until the first tasksLoadedMsg. A WindowSizeMsg can
-	// arrive before that (bubbletea sends one at startup, ahead of the async
-	// load), so bail rather than index m.grouped out of range — the offsets
-	// stay at their zero value and get synced once tasks arrive.
+	// A WindowSizeMsg can come before the first load, when grouped is
+	// still empty.
 	if len(m.grouped) != len(m.scrollOff) {
 		return
 	}
@@ -623,7 +535,6 @@ func (m *Model) syncScroll() {
 			m.scrollOff[i] = 0
 		}
 	}
-	// Follow the selection in the focused column.
 	off := m.scrollOff[m.colIdx]
 	if m.rowIdx < off {
 		off = m.rowIdx
@@ -633,12 +544,8 @@ func (m *Model) syncScroll() {
 	m.scrollOff[m.colIdx] = off
 }
 
-// clampSelection keeps the focused position valid after reloads might have
-// changed the underlying card counts. If the current column went empty
-// (e.g. its last card was just moved out), seek rightward then leftward
-// for a column with at least one card so the arrow marker stays visible.
-// When every column is empty there's nothing to focus and we leave the
-// indices at 0/0 — View suppresses the marker on an empty board.
+// clampSelection keeps the focus valid after a reload. If the focused
+// column is empty, it looks right first, then left, for a column with cards.
 func (m *Model) clampSelection() {
 	if m.colIdx < 0 || m.colIdx >= len(m.grouped) {
 		m.colIdx = 0
@@ -666,11 +573,8 @@ func (m *Model) clampSelection() {
 	}
 }
 
-// moveSelected transitions the focused card to a state in the neighbour
-// column. dir=+1 moves right; -1 moves left. The target state is the
-// neighbour's header state — moving to In Progress sets `in_progress`,
-// not `blocked`. Reassignment is intentionally out of scope (see the
-// design doc).
+// moveSelected moves the focused card one column right (dir=+1) or left
+// (dir=-1). The card gets the Header state of the new column.
 func (m Model) moveSelected(dir int) (tea.Model, tea.Cmd) {
 	sel, ok := m.selected()
 	if !ok {
@@ -696,14 +600,12 @@ func (m Model) selected() (client.Task, bool) {
 	return cards[m.rowIdx], true
 }
 
-// View renders the current model. Called by tea after every Update; we
-// always produce a complete frame. The mode field decides which inner
-// renderer runs; help and the comment textarea overlay whatever's
-// underneath via lipgloss.Place.
+// View renders the screen for the current mode. Help and the comment modal
+// replace the whole screen with a centered panel.
 func (m Model) View() string {
 	width := m.width
 	if width <= 0 {
-		width = 112 // 4 × 28 fallback for the very first frame
+		width = 112 // 4 columns × 28, before the first WindowSizeMsg
 	}
 	height := m.height
 	if height <= 0 {
@@ -713,9 +615,7 @@ func (m Model) View() string {
 	var frame string
 	switch m.mode {
 	case viewBoard, viewCommentInput:
-		// viewCommentInput overlays the modal on top of the detail view,
-		// which is also where it returns to on submit/cancel. While the
-		// modal is open the underlying screen is still the detail.
+		// The comment modal belongs to the detail view.
 		if m.mode == viewCommentInput {
 			frame = renderDetail(m.detail, m.resolver, width, height, m.detailScroll) + "\n" + m.renderFooter()
 		} else {
@@ -740,8 +640,7 @@ func (m Model) View() string {
 	return frame
 }
 
-// helpKeys returns the registry to show in the help modal, picked by mode
-// so the keys list always matches the keys that actually work right now.
+// helpKeys returns the keys of the current mode.
 func (m Model) helpKeys() []keyBinding {
 	switch m.mode {
 	case viewDetail:
@@ -770,9 +669,7 @@ func (m Model) renderFooter() string {
 	return keys + "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render(m.status)
 }
 
-// renderHelpModal builds the help modal from a key-binding registry. The
-// single source-of-truth pattern keeps keymap + help text aligned by
-// construction.
+// renderHelpModal draws the help panel for keys.
 func renderHelpModal(keys []keyBinding) string {
 	var rows []string
 	for _, kb := range keys {
@@ -786,6 +683,6 @@ func renderHelpModal(keys []keyBinding) string {
 		Render(titleStyle.Render("tm board — keys") + "\n\n" + body)
 }
 
-// ErrNoSelection is surfaced by handlers when an action requires a
-// selected card but none exists (e.g. an empty board).
+// ErrNoSelection reports an action that needs a selected card when no card
+// is selected. Nothing returns it now.
 var ErrNoSelection = errors.New("no card selected")

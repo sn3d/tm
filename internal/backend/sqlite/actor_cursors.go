@@ -11,8 +11,8 @@ type actorCursorsRepository struct {
 	db *sql.DB
 }
 
-// Get returns the actor's last-seen timestamp in one project. An unseen
-// (actor, project) pair yields the zero time so every event reads as new.
+// Get returns the time the actor last looked at the project.
+// For a new (actor, project) pair it returns the zero time, so every event is new.
 func (r *actorCursorsRepository) Get(actor, project string) (time.Time, error) {
 	var raw string
 	err := r.db.QueryRow(
@@ -31,9 +31,8 @@ func (r *actorCursorsRepository) Get(actor, project string) (time.Time, error) {
 	return ts, nil
 }
 
-// Set overwrites the actor's last-seen timestamp for one project. Cursors are
-// per (actor, project) so glancing at one project never marks another
-// project's work as seen.
+// Set stores the actor's last-seen time for one project only.
+// Other projects keep their own cursors.
 func (r *actorCursorsRepository) Set(actor, project string, ts time.Time) error {
 	const q = `INSERT INTO actor_cursors (actor, project_id, last_seen_at) VALUES (?, ?, ?)
 		ON CONFLICT(actor, project_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`

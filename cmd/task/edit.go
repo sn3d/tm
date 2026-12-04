@@ -94,7 +94,6 @@ var EditCmd = &cli.Command{
 			!command.IsSet("mode")
 
 		if interactive {
-			// this section is executed as 'interactive' mode
 			draft, err := editor.EditTaskDraft(DraftFromTask(t))
 			if errors.Is(err, editor.ErrNotTerminal) {
 				return fmt.Errorf("specify at least one field flag when not running in a terminal")
@@ -109,7 +108,6 @@ var EditCmd = &cli.Command{
 			subject, description, state, assigned = in.Subject, in.Description, in.State, in.AssignedAgent
 			dependsOn, parentID, labels, mode = in.DependsOn, in.ParentID, in.Labels, in.Mode
 		} else {
-			// this section is executed as regular command
 			if command.IsSet("subject") {
 				subject = command.String("subject")
 			}

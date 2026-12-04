@@ -73,10 +73,8 @@ var Cmd = &cli.Command{
 	},
 }
 
-// resolveRange determines the [from, to) window. --since/--until override the
-// default week (either or both); otherwise --last-week or the current week is
-// used. A bare-date --until is bumped to the start of the following day so the
-// exclusive upper bound covers the whole named day.
+// resolveRange returns the [from, to) window. --since and --until override
+// the default week.
 func resolveRange(command *cli.Command, now time.Time) (from, to time.Time, err error) {
 	var since, until *time.Time
 	if s := command.String("since"); s != "" {
@@ -100,9 +98,8 @@ func resolveRange(command *cli.Command, now time.Time) (from, to time.Time, err 
 	return from, to, nil
 }
 
-// parseBound parses a --since/--until value as RFC3339, falling back to a bare
-// YYYY-MM-DD date (in local time). bare reports whether the date-only form
-// matched, so callers can widen an exclusive end bound to the full day.
+// parseBound parses RFC3339 or a bare YYYY-MM-DD in local time. bare is true
+// for the date-only form.
 func parseBound(s string) (t time.Time, bare bool, err error) {
 	if ts, e := time.Parse(time.RFC3339, s); e == nil {
 		return ts, false, nil
@@ -131,8 +128,8 @@ func renderText(entries []client.TimesheetEntry) {
 	}
 }
 
-// detail renders the right-hand context column: the terminal state for a
-// finished entry, or the (truncated) comment body for a commented one.
+// detail renders the last column: the end state of a finished entry, or the
+// comment text.
 func detail(e client.TimesheetEntry) string {
 	if e.Detail == "" {
 		return ""
@@ -153,8 +150,8 @@ func renderJSON(from, to time.Time, entries []client.TimesheetEntry) error {
 	})
 }
 
-// padRight pads to n display columns, counting runes rather than bytes so
-// multibyte subjects (e.g. Slovak, CJK) still align.
+// padRight pads s to n runes. It counts runes, not bytes, so accented text
+// aligns. Wide CJK runes still misalign.
 func padRight(s string, n int) string {
 	w := utf8.RuneCountInString(s)
 	if w >= n {
@@ -163,8 +160,7 @@ func padRight(s string, n int) string {
 	return s + strings.Repeat(" ", n-w)
 }
 
-// truncate shortens s to at most max runes, appending an ellipsis when it cuts.
-// It slices on rune boundaries so multibyte text is never corrupted.
+// truncate cuts s to at most max runes and adds an ellipsis when it cuts.
 func truncate(s string, max int) string {
 	if utf8.RuneCountInString(s) <= max {
 		return s

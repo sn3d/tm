@@ -7,11 +7,8 @@ import (
 )
 
 const (
-	// ColIDWidth must fit a qualified reference, "TICKER/#id". A ticker is
-	// up to 15 characters, plus "/#" and the number, so the column is wider
-	// than it was when IDs were bare numbers. PadRight does not truncate, so
-	// a column that is too narrow runs into the next one rather than
-	// clipping — which is why this is sized generously.
+	// ColIDWidth fits "TICKER/#id" with a ticker of up to 15 characters.
+	// PadRight does not truncate, so a narrow column pushes into the next one.
 	ColIDWidth      = 22
 	ColSubjectWidth = 62
 	ColStateWidth   = 16
@@ -25,9 +22,8 @@ var (
 	emojiRE = regexp.MustCompile(`[\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}]`)
 )
 
-// PadRight returns s padded with spaces to occupy width visible cells. ANSI
-// color codes are stripped before measuring; emojis in our state badges are
-// counted as two cells (handled by VisualWidth).
+// PadRight pads s with spaces to width visible cells, as VisualWidth counts
+// them. It never truncates s.
 func PadRight(s string, width int) string {
 	used := VisualWidth(s)
 	if used >= width {
@@ -36,10 +32,9 @@ func PadRight(s string, width int) string {
 	return s + strings.Repeat(" ", width-used)
 }
 
-// VisualWidth returns the terminal column count of s. ANSI escape sequences
-// contribute zero. Emojis (the ones we emit in state badges) contribute two;
-// every other rune contributes one. Good enough for our state column — not a
-// general-purpose Unicode width calculator.
+// VisualWidth returns the terminal column count of s. ANSI color codes count
+// zero, badge emojis count two, and other runes count one. It is not a full
+// Unicode width calculator.
 func VisualWidth(s string) int {
 	stripped := ansiRE.ReplaceAllString(s, "")
 	emojiCount := len(emojiRE.FindAllString(stripped, -1))
@@ -47,7 +42,8 @@ func VisualWidth(s string) int {
 	return utf8.RuneCountInString(withoutEmoji) + emojiCount*2
 }
 
-// Truncate clips s to max-1 runes plus an ellipsis when longer than max.
+// Truncate clips s to max runes, with "..." as the last three. max must be
+// at least 3.
 func Truncate(s string, max int) string {
 	runes := []rune(s)
 	if len(runes) <= max {

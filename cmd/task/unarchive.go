@@ -10,10 +10,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// UnarchiveCmd is the top-level `tm unarchive <id>` command. Restores a task
-// to the active view. Intentionally does not cascade — reviving a tree
-// requires explicit per-task action to avoid silently un-hiding rows you
-// didn't mean to.
+// UnarchiveCmd is the `tm unarchive <id>` command. It does not cascade, so
+// it never shows tasks that the user did not name.
 var UnarchiveCmd = &cli.Command{
 	Name:      "unarchive",
 	Usage:     "Unarchive a task (does not cascade)",

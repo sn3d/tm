@@ -2,26 +2,22 @@ package client
 
 import "time"
 
-// Project is a first-class entity identified by its ticker. Before this
-// existed a "project" was just a directory path hashed into a storage
-// location, which made cross-project views impossible.
+// Project is a group of tasks, identified by its ticker.
 type Project struct {
-	// Ticker is the canonical lowercase identifier and the primary key.
+	// Ticker is the canonical lowercase ID.
 	Ticker string
-	// DisplayName preserves the user's preferred casing ("TM", "WebApp") so
-	// canonicalising the ticker never loses presentation intent.
+	// DisplayName keeps the user's casing ("TM", "WebApp").
 	DisplayName string
-	// Name is the human-readable long form ("Task Manager for Agents").
+	// Name is the long name ("Task Manager for Agents").
 	Name      string
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// ArchivedAt hides the project from pickers and lists when non-nil.
-	// Archive over delete: destroying a project would destroy its tasks,
-	// comments and journal.
+	// ArchivedAt hides the project from lists when not nil. Projects are
+	// archived, not deleted, to keep their tasks and journal.
 	ArchivedAt *time.Time
 }
 
-// Label renders the project for UI, preferring the user's casing.
+// Label returns DisplayName, or Ticker when DisplayName is empty.
 func (p Project) Label() string {
 	if p.DisplayName != "" {
 		return p.DisplayName
@@ -29,21 +25,17 @@ func (p Project) Label() string {
 	return p.Ticker
 }
 
-// ProjectsRepository persists projects. Every method canonicalises the ticker
-// it is given, so callers may pass user input directly.
+// ProjectsRepository stores projects. Every method canonicalises the ticker,
+// so callers can pass user input.
 type ProjectsRepository interface {
-	// Save inserts or updates a project. The ticker must already be
-	// canonical (use CanonicalTicker); the database enforces this with a
-	// CHECK constraint. CreatedAt is stamped on insert and preserved across
-	// updates; UpdatedAt is refreshed on every save.
+	// Save inserts or updates a project. It writes the canonical ticker back
+	// into p, and uses it as DisplayName when DisplayName is empty. It keeps
+	// CreatedAt from the first insert and sets UpdatedAt on every save.
 	Save(p *Project) error
-	// GetByTicker returns the project, or (nil, nil) when absent. The input
-	// ticker is canonicalised, so "TM" and "tm" resolve to the same row.
+	// GetByTicker returns (nil, nil) when the project does not exist.
 	GetByTicker(ticker string) (*Project, error)
-	// GetAll returns projects ordered by ticker. Archived projects are
-	// excluded unless includeArchived is set.
+	// GetAll returns projects sorted by ticker.
 	GetAll(includeArchived bool) ([]Project, error)
-	// TaskCounts returns active (non-archived) task counts keyed by
-	// canonical ticker, for the `tm init` picker and `tm project list`.
+	// TaskCounts returns the number of non-archived tasks for each ticker.
 	TaskCounts() (map[string]int, error)
 }

@@ -1,13 +1,7 @@
-// Package client is the core of TM: it defines the domain types (Task,
-// Comment, State, TaskID, CommentID), the Backend interface together with
-// its per-entity repositories, the Config struct, and the Client facade
-// that exposes the operations agents and the CLI invoke.
+// Package client is the core of TM. It holds the domain types, the Backend
+// interface and its repositories, Config, and the Client facade that the CLI
+// and agents use.
 //
-// What belongs here: anything that describes WHAT TM does, independent of
-// how persistence is implemented. New domain concepts, new Client methods,
-// new Backend interface methods, and new Config fields all go here.
-//
-// This package must depends on nothing else in internal/. It is
-// imported by every other internal package (backend implementations,
-// app, cmd, mcp).
+// This package describes what TM does, not how it stores data. It must not
+// import other internal packages, because they all import it.
 package client

@@ -2,9 +2,7 @@ package client
 
 import "time"
 
-// EventKind identifies the type of an audit-log Event. Names follow the
-// "<entity>.<verb>" convention so list filters can match a single entity or
-// a single verb cheaply.
+// EventKind is the type of an Event, in the form "<entity>.<verb>".
 type EventKind string
 
 const (
@@ -21,32 +19,27 @@ const (
 	EventTaskCommented        EventKind = "task.commented"
 )
 
-// ActorSystem is the fallback Actor recorded when no caller-supplied actor
-// is configured (e.g. a unit test that wires the client directly).
+// ActorSystem is the Actor that events get when no actor is configured.
 const ActorSystem = "system"
 
-// Event is one entry in the append-only audit journal. The current task row
-// remains authoritative; events are a side-effect log recording who did
-// what, when.
+// Event is one entry in the append-only journal. It records who did what and
+// when. The task row, not the journal, is the source of truth.
 type Event struct {
 	ID        string // ULID, sortable by time
 	Timestamp time.Time
 	Actor     string
 	Kind      EventKind
-	// Project is the canonical ticker the event belongs to. It is stored
-	// separately from TaskID rather than derived from it because the journal
-	// is append-only history that must survive project deletion — the column
-	// is deliberately NOT a foreign key.
+	// Project is the canonical ticker. It is not a foreign key, so the
+	// journal stays when a project is removed.
 	Project string
 	TaskID  TaskID
-	Payload map[string]any // kind-specific; see emit helpers in client
+	Payload map[string]any // depends on Kind
 }
 
-// EventFilter narrows the result of EventsRepository.List. Zero-value fields
-// are ignored; non-zero fields are AND-combined. Kinds is OR-combined.
+// EventFilter narrows EventsRepository.List. Zero fields are ignored. Set
+// fields must all match; Kinds matches any of its values.
 type EventFilter struct {
-	// Project narrows to one project's journal. Empty means every project in
-	// the instance, which is what JournalAll uses.
+	// Project empty means all projects in the instance.
 	Project string
 	TaskID  TaskID
 	Actor   string
@@ -56,11 +49,10 @@ type EventFilter struct {
 	Limit   int       // 0 = no limit
 }
 
-// EventsRepository is the persistence interface for the journal. Backends
-// implement it alongside the existing per-entity repositories.
+// EventsRepository stores the journal.
 type EventsRepository interface {
-	// Append assigns e.ID (ULID) and e.Timestamp (now) when empty, then
-	// persists the event. Backends must not mutate any other field.
+	// Append sets e.ID and e.Timestamp (now) when empty, and stores the
+	// event. Backends must not change other fields.
 	Append(e *Event) error
 	// List returns events matching the filter, newest first.
 	List(filter EventFilter) ([]Event, error)

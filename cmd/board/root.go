@@ -1,9 +1,5 @@
-// Package board hosts the `tm board` command — an interactive kanban
-// view of tasks grouped into Backlog / In Progress / Review / Done.
-//
-// The runtime is bubbletea; the model + rendering live in
-// internal/tui/board. This file is the cmd wiring: parse flags, build
-// the load and move closures, hand them to the Model, run tea.Program.
+// Package board has the `tm board` command. It reads the flags, connects
+// the client to the board model in internal/tui/board, and runs it.
 package board
 
 import (
@@ -20,6 +16,7 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+// Cmd is the `tm board` command.
 var Cmd = &cli.Command{
 	Name:  "board",
 	Usage: "Show tasks as an interactive kanban board (Backlog / In Progress / Review / Done)",
@@ -61,9 +58,7 @@ var Cmd = &cli.Command{
 			archived = client.ArchivedAll
 		}
 
-		// load is captured at construction so the model can re-invoke it
-		// after every action without re-parsing flags or rebuilding the
-		// client. The closure honours --mine, --parent, --archived/--all.
+		// load applies --mine, --parent and --archived/--all on each reload.
 		hasParent := command.IsSet("parent")
 		parent, err := c.ParseRef(command.String("parent"))
 		if err != nil {
@@ -91,9 +86,8 @@ var Cmd = &cli.Command{
 			return tasks, nil
 		}
 
-		// move is the state-only transition. Reassignment is intentionally
-		// out of scope for the v1 interactive board (see internal/tui/board
-		// docs and the design doc).
+		// move changes only the state. It sends all other fields unchanged,
+		// because EditTask replaces the full task.
 		move := func(id client.TaskID, to client.TaskState) error {
 			t, err := c.GetTask(id)
 			if err != nil {
@@ -111,10 +105,8 @@ var Cmd = &cli.Command{
 			})
 		}
 
-		// loadDetail fetches task + comments + child tasks in one shot.
-		// Children come from GetTasksByParent with archived=All so the
-		// detail view shows even archived children — opting in to see
-		// them is the whole point of opening a parent.
+		// loadDetail also shows archived children: the user opens a parent
+		// to see all of its children.
 		loadDetail := func(id client.TaskID) (boardview.TaskDetail, error) {
 			t, err := c.GetTask(id)
 			if err != nil {
@@ -131,15 +123,13 @@ var Cmd = &cli.Command{
 			return boardview.TaskDetail{Task: *t, Comments: comments, Subtasks: subtasks}, nil
 		}
 
-		// addComment posts a comment authored by the configured actor.
 		addComment := func(id client.TaskID, body string) error {
 			return c.AddTaskComment(id, cfg.Actor, body)
 		}
 
-		// editTask opens the same template as `tm edit`, so the user can
-		// change labels, dependencies and other fields, not only the
-		// description. tea.ExecProcess stops the TUI while the editor runs
-		// and starts it again after.
+		// editTask uses the same template as `tm edit`, so the user can
+		// change all fields. tea.ExecProcess stops the TUI while the editor
+		// runs.
 		editTask := func(id client.TaskID) tea.Cmd {
 			t, err := c.GetTask(id)
 			if err != nil {
@@ -165,11 +155,7 @@ var Cmd = &cli.Command{
 			})
 		}
 
-		// archive matches `tm archive` CLI behaviour: cascade to descendants
-		// by default. The cascaded count flows through so the board footer
-		// can report "archived (+ N descendants)" — mirroring what the CLI
-		// prints — instead of leaving the user guessing which children
-		// silently disappeared from the next reload.
+		// archive also archives the descendants, as `tm archive` does.
 		archive := func(id client.TaskID) (int, error) {
 			return c.ArchiveTask(id, true)
 		}
@@ -181,9 +167,8 @@ var Cmd = &cli.Command{
 	},
 }
 
-// filterAssigned keeps only the tasks owned by actor. Empty actor returns
-// the input unchanged so a caller without a resolved identity doesn't get
-// a silently empty board.
+// filterAssigned keeps only the tasks assigned to actor. An empty actor
+// keeps all tasks, so that the board is not empty without a reason.
 func filterAssigned(in []client.Task, actor string) []client.Task {
 	if actor == "" {
 		return in

@@ -8,27 +8,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TaskRef identifies a task globally: a project ticker plus the task's
-// per-project numeric ID. Tasks are addressed as `TICKER/#id` (e.g. `TM/#42`).
-//
-// This is a distinct type rather than the `type TaskID = string` alias it
-// replaced, specifically so the compiler finds every call site that needs a
-// project: a site missing one becomes a build error rather than a silent bug
-// writing into the wrong project.
-//
-// The zero value is the "no reference" sentinel (see IsZero), which is what
-// an empty ParentID or an event not tied to a task carries.
+// TaskRef identifies a task in any project, written as `TICKER/#id`
+// (for example `TM/#42`). The zero value means "no task".
 type TaskRef struct {
 	Project string // canonical lowercase ticker
-	ID      string // bare numeric, e.g. "42"
+	ID      string // digits only, e.g. "42"
 }
 
-// TaskID is retained as an alias for TaskRef so the many signatures that
-// already read `TaskID` keep their intent without a mechanical rename.
+// TaskID is another name for TaskRef.
 type TaskID = TaskRef
 
-// NewTaskRef builds a ref from a project ticker and a bare ID, canonicalising
-// the ticker. Returns an error when the ticker is invalid.
+// NewTaskRef canonicalises the ticker. It returns an error when the ticker is
+// not valid.
 func NewTaskRef(project, id string) (TaskRef, error) {
 	canon, err := CanonicalTicker(project)
 	if err != nil {
@@ -37,8 +28,7 @@ func NewTaskRef(project, id string) (TaskRef, error) {
 	return TaskRef{Project: canon, ID: id}, nil
 }
 
-// MustTaskRef is NewTaskRef for literals known to be valid (tests, constants).
-// Panics on an invalid ticker.
+// MustTaskRef is like NewTaskRef but panics on an invalid ticker.
 func MustTaskRef(project, id string) TaskRef {
 	ref, err := NewTaskRef(project, id)
 	if err != nil {
@@ -47,33 +37,27 @@ func MustTaskRef(project, id string) TaskRef {
 	return ref
 }
 
-// IsZero reports whether the ref points at nothing. Both halves must be empty:
-// a ref carrying only a project is not a task reference, and callers treat
-// the zero value as "no parent" / "no task".
+// IsZero reports whether both Project and ID are empty. A ref with only a
+// Project is not zero.
 func (r TaskRef) IsZero() bool {
 	return r.Project == "" && r.ID == ""
 }
 
-// String renders the canonical wire form, `tm/#42`. This is the form used in
-// JSON payloads, event rows and anywhere a ref is persisted or logged. The
-// zero ref renders as "" so empty parents and task-less events serialise to
-// an empty string exactly as they did when TaskID was a bare string.
+// String returns the canonical form `tm/#42`, which TM stores and sends.
+// The zero ref gives "".
 func (r TaskRef) String() string {
 	if r.IsZero() {
 		return ""
 	}
 	if r.Project == "" {
-		// Defensive: an ID with no project is not addressable, but rendering
-		// it bare beats rendering "/#42" and losing the number entirely.
+		// Show "#42", not "/#42".
 		return "#" + r.ID
 	}
 	return r.Project + "/#" + r.ID
 }
 
-// Display renders the ref using the project's preferred casing, e.g.
-// `TM/#42`. Pass the project's DisplayName; an empty name falls back to the
-// canonical lowercase form so callers without a loaded Project still print
-// something addressable.
+// Display returns the ref with the project's DisplayName, such as `TM/#42`.
+// An empty displayName gives String().
 func (r TaskRef) Display(displayName string) string {
 	if r.IsZero() {
 		return ""
@@ -84,7 +68,7 @@ func (r TaskRef) Display(displayName string) string {
 	return displayName + "/#" + r.ID
 }
 
-// ParseTaskRef parses any documented reference form into a TaskRef.
+// ParseTaskRef parses these forms:
 //
 //	tm/#42  -> {tm, 42}
 //	TM/#42  -> {tm, 42}   (ticker canonicalised)
@@ -92,14 +76,8 @@ func (r TaskRef) Display(displayName string) string {
 //	42      -> {<defaultProject>, 42}
 //	#42     -> {<defaultProject>, 42}
 //
-// A bare ID resolves against defaultProject — the cwd's mapped project — so
-// existing muscle memory (`tm task get 42`) keeps working inside a mapped
-// repo. A bare ID with no defaultProject is an error rather than a guess:
-// no command should silently address an unknown project.
-//
-// The empty string parses to the zero ref with no error, so callers can pass
-// an optional field (e.g. a `--parent ""` flag meaning "top-level") straight
-// through.
+// A bare ID with no defaultProject is an error, so TM never guesses a
+// project. An empty string gives the zero ref and no error.
 func ParseTaskRef(s string, defaultProject string) (TaskRef, error) {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -130,9 +108,8 @@ func ParseTaskRef(s string, defaultProject string) (TaskRef, error) {
 	return TaskRef{Project: canon, ID: idPart}, nil
 }
 
-// validateBareID checks the ID half of a reference. IDs are the per-project
-// numeric counter's output, so digits only; rejecting anything else here
-// keeps a typo like "tm/#4b" from becoming a lookup that quietly misses.
+// validateBareID allows only digits, so a typo like "tm/#4b" fails here and
+// not as a silent "not found".
 func validateBareID(id, original string) error {
 	if id == "" {
 		return fmt.Errorf("invalid task reference %q: missing task ID", original)
@@ -145,20 +122,13 @@ func validateBareID(id, original string) error {
 	return nil
 }
 
-// MarshalJSON encodes a TaskRef as its canonical STRING form.
-//
-// This is load-bearing: before projects existed, TaskID was a `string` alias,
-// so every MCP tool response and every journal event payload serialised task
-// IDs as bare strings. Marshalling as a struct here would silently reshape
-// those payloads into objects and break every agent caller. The round-trip is
-// covered by tests.
+// MarshalJSON encodes a TaskRef as a string, not an object. MCP clients and
+// stored event payloads expect a string.
 func (r TaskRef) MarshalJSON() ([]byte, error) {
 	return json.Marshal(r.String())
 }
 
-// UnmarshalJSON accepts the string form produced by MarshalJSON. Parsing is
-// strict about the project half — a payload is machine-written, so a bare
-// `42` arriving here has lost its project and must not be guessed at.
+// UnmarshalJSON requires a project in the ref. A bare "42" is an error.
 func (r *TaskRef) UnmarshalJSON(data []byte) error {
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -172,14 +142,12 @@ func (r *TaskRef) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalYAML encodes a TaskRef as its canonical string form, matching the
-// JSON representation so config and payloads agree.
+// MarshalYAML encodes a TaskRef as a string, like MarshalJSON.
 func (r TaskRef) MarshalYAML() (any, error) {
 	return r.String(), nil
 }
 
-// UnmarshalYAML accepts the string form. Like UnmarshalJSON it requires an
-// explicit project.
+// UnmarshalYAML requires a project in the ref, like UnmarshalJSON.
 func (r *TaskRef) UnmarshalYAML(value *yaml.Node) error {
 	var s string
 	if err := value.Decode(&s); err != nil {
@@ -193,9 +161,8 @@ func (r *TaskRef) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// ParseTaskRefs parses a list of references against one default project,
-// short-circuiting on the first invalid entry. Used by the depends-on flag
-// and the MCP `depends_on` argument.
+// ParseTaskRefs parses each ref with ParseTaskRef. It skips empty entries,
+// returns nil when no ref is left, and stops at the first error.
 func ParseTaskRefs(in []string, defaultProject string) ([]TaskRef, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -217,8 +184,7 @@ func ParseTaskRefs(in []string, defaultProject string) ([]TaskRef, error) {
 	return out, nil
 }
 
-// FormatTaskRefs renders refs as canonical strings, for event payloads and
-// flag echoes.
+// FormatTaskRefs returns the String form of each ref, or nil for no refs.
 func FormatTaskRefs(refs []TaskRef) []string {
 	if len(refs) == 0 {
 		return nil

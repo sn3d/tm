@@ -1,7 +1,5 @@
-// Package editor opens the user's $EDITOR with a YAML-frontmatter task
-// template and parses the saved file back into task fields. It works like
-// the message editor in `git commit`. `tm create`, `tm edit` and the
-// `tm board` detail view use it.
+// Package editor opens $EDITOR on a task template and parses the saved
+// file back into task fields, like `git commit` does for messages.
 package editor
 
 import (
@@ -15,20 +13,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// descriptionPlaceholder is rendered into the template when the user hasn't
-// prefilled a description. If the saved body matches it byte-for-byte (after
-// trimming), we treat the description as empty. A user who legitimately types
-// this exact string gets an empty description — accepted footgun.
+// descriptionPlaceholder fills an empty description in the template.
+// A saved body equal to it becomes an empty description, even if the user typed it.
 const descriptionPlaceholder = "Describe the task here..."
 
-// ErrNotTerminal is returned by EditTaskDraft when stdin is not a TTY, so
-// scripted invocations get a clear error instead of a hung `vi`.
+// ErrNotTerminal means stdin is not a TTY. A script gets this error, not a `vi` that hangs.
 var ErrNotTerminal = errors.New("cannot open editor: stdin is not a terminal")
 
-// TaskDraft is the result of an editor session: the fields the user filled
-// into the template, ready to pass to Client.CreateTask or Client.EditTask.
-// State is a free-form string here so this package stays independent of
-// client.
+// TaskDraft holds the task fields from the template. State and Mode are
+// plain strings, so this package does not depend on client.
 type TaskDraft struct {
 	Subject     string
 	Description string
@@ -51,8 +44,8 @@ type frontmatter struct {
 }
 
 // EditTaskDraft opens the editor on a template filled from prefill and
-// returns what the user saved. It blocks until the editor closes. Returns
-// ErrNotTerminal if stdin is not a TTY.
+// returns what the user saved. It blocks until the editor closes.
+// It returns ErrNotTerminal if stdin is not a TTY.
 func EditTaskDraft(prefill TaskDraft) (TaskDraft, error) {
 	if !stdinIsTerminal() {
 		return TaskDraft{}, ErrNotTerminal
@@ -67,11 +60,10 @@ func EditTaskDraft(prefill TaskDraft) (TaskDraft, error) {
 	return finish(cmd.Run())
 }
 
-// TaskDraftCommand is the non-blocking form of EditTaskDraft, for callers
-// that must run the editor themselves, like the TUI with tea.ExecProcess.
-// The returned command has no stdin/stdout attached; the caller does that.
-// Always call finish with the run error: it parses the saved template and
-// deletes the temp file.
+// TaskDraftCommand returns the editor command without running it, for
+// callers such as the TUI that run it themselves. The caller attaches
+// stdin and stdout. Always call finish with the run error: it parses the
+// saved template and deletes the temp file.
 func TaskDraftCommand(prefill TaskDraft) (*exec.Cmd, func(runErr error) (TaskDraft, error), error) {
 	f, err := os.CreateTemp("", "tm-task-*.md")
 	if err != nil {
@@ -89,8 +81,7 @@ func TaskDraftCommand(prefill TaskDraft) (*exec.Cmd, func(runErr error) (TaskDra
 		return nil, nil, fmt.Errorf("close template: %w", err)
 	}
 
-	// $EDITOR often has arguments, e.g. `code --wait`, so the shell splits
-	// it. Only the path is quoted.
+	// Let the shell split $EDITOR, because it can have arguments such as `code --wait`.
 	editor := resolveEditor()
 	cmd := exec.Command("sh", "-c", fmt.Sprintf("%s %s", editor, shellQuote(path)))
 	finish := func(runErr error) (TaskDraft, error) {
@@ -159,8 +150,7 @@ func renderTemplate(d TaskDraft) string {
 	return b.String()
 }
 
-// resolveEditor returns $VISUAL, then $EDITOR, then `vi`, the same order
-// as git.
+// resolveEditor uses the same order as git: $VISUAL, $EDITOR, then vi.
 func resolveEditor() string {
 	if e := os.Getenv("VISUAL"); e != "" {
 		return e
@@ -171,8 +161,7 @@ func resolveEditor() string {
 	return "vi"
 }
 
-// shellQuote wraps s in POSIX single quotes, escaping any embedded single
-// quotes via the standard `'\”` trick. Safe against $, backticks, \, etc.
+// shellQuote quotes s for a POSIX shell, so no character in s is special.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

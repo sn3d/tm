@@ -8,13 +8,10 @@ import (
 	"time"
 )
 
-// Client is the facade agents and the CLI invoke. It is bound to one project
-// — the cwd's mapped project, or whatever --project / TM_PROJECT selected —
-// so the single-project methods (CreateTask, ListTasks, Inbox, ...) need no
-// project argument and read exactly as they did before projects existed.
-//
-// The backend underneath spans the whole instance, which is what lets
-// InboxAll / JournalAll read across every project on one connection.
+// Client is the facade that agents and the CLI use. It is bound to one
+// project, so methods such as CreateTask and Inbox need no project argument.
+// Its backend covers the whole instance, so InboxAll and JournalAll can read
+// all projects.
 type Client struct {
 	backend Backend
 	actor   string
@@ -24,8 +21,8 @@ type Client struct {
 // Option configures a Client at construction time.
 type Option func(*Client)
 
-// WithActor sets the actor recorded on every event the Client emits.
-// An empty string falls back to ActorSystem.
+// WithActor sets the actor of every event the Client emits. An empty actor
+// gives ActorSystem.
 func WithActor(actor string) Option {
 	return func(c *Client) {
 		if actor == "" {
@@ -35,10 +32,8 @@ func WithActor(actor string) Option {
 	}
 }
 
-// WithProject binds the Client to a project. The ticker is canonicalised; an
-// invalid or empty ticker leaves the Client unbound, in which case every
-// single-project operation errors with an actionable message rather than
-// silently writing to a guessed project.
+// WithProject binds the Client to a project. An empty or invalid ticker
+// leaves the Client unbound, and then single-project methods return an error.
 func WithProject(ticker string) Option {
 	return func(c *Client) {
 		if ticker == "" {
@@ -58,23 +53,18 @@ func New(backend Backend, opts ...Option) *Client {
 	return c
 }
 
-// Actor returns the identity this Client emits events under. Callers (e.g.
-// the MCP inbox handler) need it to compute "my inbox" when no per-call
-// actor override is supplied.
+// Actor returns the actor of the events this Client emits.
 func (c *Client) Actor() string {
 	return c.actor
 }
 
-// Project returns the canonical ticker this Client is bound to, or "" when
-// unbound.
+// Project returns the bound ticker, or "" when the Client is unbound.
 func (c *Client) Project() string {
 	return c.project
 }
 
-// As returns a sibling Client sharing the same backend and project but
-// emitting journal events under the given actor. Empty actor falls back to
-// ActorSystem. Used by MCP handlers to attribute a single call to a
-// per-request identity without rebuilding the backend.
+// As returns a copy of the Client that emits events as actor. An empty actor
+// gives ActorSystem.
 func (c *Client) As(actor string) *Client {
 	if actor == "" {
 		actor = ActorSystem
@@ -82,10 +72,8 @@ func (c *Client) As(actor string) *Client {
 	return &Client{backend: c.backend, actor: actor, project: c.project}
 }
 
-// ForProject returns a sibling Client bound to a different project in the
-// same instance, sharing the backend connection. Used by the MCP `project`
-// parameter and the CLI `--project` flag, and by the cross-project reads as
-// they walk the instance.
+// ForProject returns a copy of the Client bound to another project in the
+// same instance. It does not check that the project exists.
 func (c *Client) ForProject(ticker string) (*Client, error) {
 	canon, err := CanonicalTicker(ticker)
 	if err != nil {
@@ -94,16 +82,13 @@ func (c *Client) ForProject(ticker string) (*Client, error) {
 	return &Client{backend: c.backend, actor: c.actor, project: canon}, nil
 }
 
-// Projects exposes the instance's project registry: `tm project` subcommands
-// and the `tm init` picker read it directly.
+// Projects returns the project repository of the instance.
 func (c *Client) Projects() ProjectsRepository {
 	return c.backend.Projects()
 }
 
-// requireProject returns the bound project or an actionable error. Every
-// single-project method funnels through here so an unmapped directory
-// produces one consistent, agent-readable message instead of a nil-ticker
-// query that quietly returns nothing.
+// requireProject returns the bound project. Without it, a query for an
+// unmapped folder would silently return nothing.
 func (c *Client) requireProject() (string, error) {
 	if c.project == "" {
 		return "", fmt.Errorf("no TM project selected; run 'tm init' here or in a parent directory, or pass --project TICKER")
@@ -111,8 +96,6 @@ func (c *Client) requireProject() (string, error) {
 	return c.project, nil
 }
 
-// ref builds a fully-qualified reference to a task in this Client's project
-// from a bare numeric ID.
 func (c *Client) ref(id string) (TaskRef, error) {
 	project, err := c.requireProject()
 	if err != nil {
@@ -121,18 +104,15 @@ func (c *Client) ref(id string) (TaskRef, error) {
 	return TaskRef{Project: project, ID: id}, nil
 }
 
-// ParseRef resolves any documented reference form against this Client's
-// project, so a bare `42` means "task 42 here". Entry points (CLI args, MCP
-// id arguments) use this to turn user input into a TaskRef.
+// ParseRef is ParseTaskRef with the Client's project as default, so "42"
+// means task 42 in this project.
 func (c *Client) ParseRef(s string) (TaskRef, error) {
 	return ParseTaskRef(s, c.project)
 }
 
-// CreateTask adds a new task to the Client's project. The new task starts in
-// TaskStateDefault (todo). Validation: DependsOn entries must reference
-// existing tasks in this project; ParentID, when set, must reference an
-// existing task. The repository assigns the number, and the full ref is
-// returned.
+// CreateTask adds a task to the Client's project in TaskStateDefault and
+// returns its ref. Parent and dependencies must be existing tasks in the
+// same project.
 func (c *Client) CreateTask(in CreateTaskInput) (TaskID, error) {
 	project, err := c.requireProject()
 	if err != nil {
@@ -184,10 +164,8 @@ func (c *Client) CreateTask(in CreateTaskInput) (TaskID, error) {
 	return t.ID, nil
 }
 
-// validateSameProject enforces the design's non-goal: parent and dependency
-// links are same-project only. Catching it here keeps the error actionable
-// instead of surfacing as a silent "task not found" from a project-scoped
-// lookup. Relaxable later without a migration.
+// validateSameProject rejects parent and dependency links to other projects.
+// It gives a clear error, not a vague "task not found".
 func (c *Client) validateSameProject(deps []TaskID, parent TaskID) error {
 	project, err := c.requireProject()
 	if err != nil {
@@ -204,13 +182,11 @@ func (c *Client) validateSameProject(deps []TaskID, parent TaskID) error {
 	return nil
 }
 
-// EditTask overwrites every mutable field of an existing task with the
-// values in `in`. Callers that want partial-edit semantics must Get the
-// current task first, merge their changes, and pass the merged values back.
-// DependsOn replaces the existing dependency list; every referenced task
-// must already exist, and the resulting graph must remain acyclic. ParentID,
-// when set, must reference an existing task and cannot equal `ref`.
-// Returns a NotFoundError if no task with the given ref exists.
+// EditTask replaces all fields of the task with the values in `in` (see
+// EditTaskInput). The task must be in the Client's project. Parent and
+// dependencies must be existing tasks in the same project, and dependencies
+// must not make a cycle. It returns a NotFoundError when the task does not
+// exist.
 func (c *Client) EditTask(ref TaskID, in EditTaskInput) error {
 	project, err := c.requireProject()
 	if err != nil {
@@ -257,10 +233,8 @@ func (c *Client) EditTask(ref TaskID, in EditTaskInput) error {
 	return nil
 }
 
-// emitTaskEditEvents fans an EditTask out into per-field events. The generic
-// task.edited event covers subject/description; the rest are dedicated kinds
-// so subscribers (e.g. "wake me when something is assigned to me") can match
-// without inspecting payloads.
+// emitTaskEditEvents emits one event for each kind of change. Each field has
+// its own kind, so readers can filter by kind and not read payloads.
 func (c *Client) emitTaskEditEvents(prev, next Task) {
 	if prev.Subject != next.Subject || prev.Description != next.Description {
 		from := map[string]any{}
@@ -313,9 +287,7 @@ func equalStrings(a, b []string) bool { return reflect.DeepEqual(a, b) }
 
 func equalIDs(a, b []TaskID) bool { return reflect.DeepEqual(a, b) }
 
-// validateParent checks that a non-zero parentRef refers to an existing task
-// and is not selfRef (a task cannot be its own parent). A zero parentRef is
-// treated as "top-level" and always passes.
+// validateParent accepts a zero parentRef (top-level task).
 func (c *Client) validateParent(selfRef, parentRef TaskID) error {
 	if parentRef.IsZero() {
 		return nil
@@ -333,12 +305,9 @@ func (c *Client) validateParent(selfRef, parentRef TaskID) error {
 	return nil
 }
 
-// validateDependencies enforces three invariants for a (selfRef, deps) pair:
-//   - no entry equals selfRef (self-dependency)
-//   - every dep refers to an existing task
-//   - adding the (selfRef -> deps) edges keeps the graph acyclic. For Create,
-//     selfRef is the zero ref and cycle detection is skipped since the new
-//     task isn't yet reachable from anything.
+// validateDependencies checks that deps are existing tasks with no empty,
+// duplicate or self entries, and that they make no cycle. A zero selfRef
+// (a new task) skips the cycle check, because no task can depend on it yet.
 func (c *Client) validateDependencies(selfRef TaskID, deps []TaskID) error {
 	if len(deps) == 0 {
 		return nil
@@ -369,9 +338,7 @@ func (c *Client) validateDependencies(selfRef TaskID, deps []TaskID) error {
 	return c.detectCycle(selfRef, deps)
 }
 
-// detectCycle returns an error if introducing edges selfRef -> deps[i] would
-// create a cycle. It walks the existing dependency graph from each dep; if
-// any walk reaches selfRef, the new edge closes a loop.
+// detectCycle returns an error when selfRef is reachable from any of deps.
 func (c *Client) detectCycle(selfRef TaskID, deps []TaskID) error {
 	visited := map[TaskID]struct{}{}
 	var walk func(TaskID) error
@@ -405,12 +372,8 @@ func (c *Client) detectCycle(selfRef TaskID, deps []TaskID) error {
 	return nil
 }
 
-// ListTasks returns the project's tasks filtered by archived state. Pass
-// ArchivedFilterDefault (or ArchivedActive) to hide archived rows, ArchivedOnly
-// to show only archived rows, ArchivedAll to include both. The repository
-// always returns every row; filtering happens here so backends stay dumb.
-//
-// Description is not populated on the returned tasks — see TasksRepository.
+// ListTasks returns the project's tasks that match filter. It does not fill
+// Description.
 func (c *Client) ListTasks(filter ArchivedFilter) ([]Task, error) {
 	project, err := c.requireProject()
 	if err != nil {
@@ -423,8 +386,7 @@ func (c *Client) ListTasks(filter ArchivedFilter) ([]Task, error) {
 	return applyArchivedFilter(all, filter), nil
 }
 
-// applyArchivedFilter keeps rows that match the requested archive state. The
-// returned slice is a fresh allocation; the input is untouched.
+// applyArchivedFilter returns a new slice and does not change in.
 func applyArchivedFilter(in []Task, f ArchivedFilter) []Task {
 	out := make([]Task, 0, len(in))
 	for _, t := range in {
@@ -435,8 +397,7 @@ func applyArchivedFilter(in []Task, f ArchivedFilter) []Task {
 	return out
 }
 
-// GetTask returns the task the ref addresses, or a NotFoundError if it
-// doesn't exist. Description IS populated.
+// GetTask returns the task with Description filled, or a NotFoundError.
 func (c *Client) GetTask(ref TaskID) (*Task, error) {
 	t, err := c.backend.Tasks().GetByID(ref)
 	if err != nil {
@@ -448,8 +409,8 @@ func (c *Client) GetTask(ref TaskID) (*Task, error) {
 	return t, nil
 }
 
-// GetTaskComments returns all comments attached to the given task, or a
-// NotFoundError if the task doesn't exist.
+// GetTaskComments returns the task's comments, oldest first, or a
+// NotFoundError when the task does not exist.
 func (c *Client) GetTaskComments(ref TaskID) ([]Comment, error) {
 	t, err := c.backend.Tasks().GetByID(ref)
 	if err != nil {
@@ -465,8 +426,8 @@ func (c *Client) GetTaskComments(ref TaskID) ([]Comment, error) {
 	return comments, nil
 }
 
-// AddTaskComment appends a new comment authored by `who` to the given task.
-// Returns a NotFoundError if the task doesn't exist.
+// AddTaskComment adds a comment by `who` to the task. It returns a
+// NotFoundError when the task does not exist.
 func (c *Client) AddTaskComment(ref TaskID, who string, comment string) error {
 	t, err := c.backend.Tasks().GetByID(ref)
 	if err != nil {
@@ -485,11 +446,8 @@ func (c *Client) AddTaskComment(ref TaskID, who string, comment string) error {
 	return nil
 }
 
-// GetTasksByLabel returns all tasks in the project whose Labels slice
-// contains the given label, narrowed by the archived filter. Empty label
-// returns no results — callers wanting "all tasks" should use ListTasks.
-// Filtering is done client-side since labels are an in-memory slice on each
-// task; no backend index is maintained.
+// GetTasksByLabel returns the project's tasks that have label and match
+// filter. An empty label returns nil; use ListTasks for all tasks.
 func (c *Client) GetTasksByLabel(label string, filter ArchivedFilter) ([]Task, error) {
 	if label == "" {
 		return nil, nil
@@ -515,11 +473,9 @@ func (c *Client) GetTasksByLabel(label string, filter ArchivedFilter) ([]Task, e
 	return out, nil
 }
 
-// GetTasksByParent returns all tasks whose ParentID matches the given ref,
-// narrowed by the archived filter. A zero ref is treated as "top-level" and
-// returns the project's tasks with no parent; no existence check is performed
-// in that case. For a non-zero ref the parent task must exist, otherwise a
-// NotFoundError is returned.
+// GetTasksByParent returns the children of ref that match filter. A zero
+// ref returns the project's top-level tasks. It returns a NotFoundError when
+// a non-zero ref does not exist.
 func (c *Client) GetTasksByParent(ref TaskID, filter ArchivedFilter) ([]Task, error) {
 	project, err := c.requireProject()
 	if err != nil {
@@ -527,7 +483,6 @@ func (c *Client) GetTasksByParent(ref TaskID, filter ArchivedFilter) ([]Task, er
 	}
 	lookup := ref
 	if ref.IsZero() {
-		// Top-level listing still needs a project to scope the query.
 		lookup = TaskRef{Project: project}
 	} else {
 		p, err := c.backend.Tasks().GetByID(ref)
@@ -545,13 +500,10 @@ func (c *Client) GetTasksByParent(ref TaskID, filter ArchivedFilter) ([]Task, er
 	return applyArchivedFilter(tasks, filter), nil
 }
 
-// ArchiveTask marks a task as soft-hidden. When cascade is true the entire
-// descendant tree (via ParentID) is archived in the same call; cascade=false
-// archives only the named task. Returns the number of descendants archived
-// (NOT counting the named task itself). No-ops (and emits no event) if the
-// task is already archived. The task's State is untouched — archive is a
-// visibility signal, not a workflow signal, and dependents of an archived
-// task remain blocked on it.
+// ArchiveTask hides the task. When cascade is true, it also archives all
+// descendants. It returns the number of descendants it archived, not counting
+// the task. It does nothing and emits no event when the task is already
+// archived. It does not change State.
 func (c *Client) ArchiveTask(ref TaskID, cascade bool) (int, error) {
 	project, err := c.requireProject()
 	if err != nil {
@@ -585,9 +537,8 @@ func (c *Client) ArchiveTask(ref TaskID, cascade bool) (int, error) {
 				continue
 			}
 			descendants[i].ArchivedAt = &now
-			// Descendants come back from GetByParent, which does not join
-			// the description. Re-read it so saving the archive flag does
-			// not blank the body.
+			// GetByParent does not fill Description, so load it. Otherwise
+			// Save would delete it.
 			body, err := c.backend.Descriptions().Get(descendants[i].ID)
 			if err != nil {
 				return 0, fmt.Errorf("load description for %s: %w", descendants[i].ID, err)
@@ -607,9 +558,8 @@ func (c *Client) ArchiveTask(ref TaskID, cascade bool) (int, error) {
 	return cascaded, nil
 }
 
-// UnarchiveTask clears ArchivedAt on the named task only. Intentionally does
-// not cascade — reviving a tree requires explicit per-task action. No-op (and
-// no event) if the task is not archived.
+// UnarchiveTask unarchives only this task, not its descendants. It does
+// nothing and emits no event when the task is not archived.
 func (c *Client) UnarchiveTask(ref TaskID) error {
 	project, err := c.requireProject()
 	if err != nil {
@@ -633,10 +583,8 @@ func (c *Client) UnarchiveTask(ref TaskID) error {
 	return nil
 }
 
-// collectDescendants returns every task reachable downward from root via
-// ParentID (children, grandchildren, ...), BFS-ordered. The root itself is
-// NOT included. A visited set guards against any pathological cycle even
-// though the parent graph is supposed to be a forest.
+// collectDescendants returns all descendants of root, without root. The
+// visited set stops a loop if the parent links ever form a cycle.
 func (c *Client) collectDescendants(root TaskID) ([]Task, error) {
 	var out []Task
 	visited := map[TaskID]struct{}{root: {}}
@@ -660,8 +608,8 @@ func (c *Client) collectDescendants(root TaskID) ([]Task, error) {
 	return out, nil
 }
 
-// ListEvents returns journal entries matching the filter (newest first),
-// scoped to the Client's project unless the filter names one explicitly.
+// ListEvents returns events that match filter, newest first. When
+// filter.Project is empty, it uses the Client's project.
 func (c *Client) ListEvents(filter EventFilter) ([]Event, error) {
 	if filter.Project == "" {
 		project, err := c.requireProject()
@@ -677,14 +625,13 @@ func (c *Client) ListEvents(filter EventFilter) ([]Event, error) {
 	return events, nil
 }
 
-// emit sends an event to the backend journal. Failures are logged and
-// swallowed so the audit log never breaks the mutation that just succeeded.
+// emit writes the event to the journal. It only logs an error, because a
+// journal failure must not fail a change that is already saved.
 func (c *Client) emit(e *Event) {
 	e.Actor = c.actor
 	if e.Project == "" {
-		// Prefer the task's own project so an event always lands in the
-		// journal of the project it describes, even if the Client was
-		// rebound between the mutation and the emit.
+		// Use the task's project, because the task can be in a project
+		// other than the Client's.
 		if !e.TaskID.IsZero() {
 			e.Project = e.TaskID.Project
 		} else {
@@ -706,16 +653,14 @@ func (e *NotFoundError) Error() string {
 	return fmt.Sprintf("%s with ID %s not found", e.Resource, e.ID)
 }
 
-// ParseRefs resolves a list of reference strings against this Client's
-// project. Used by the --depends-on flag and the MCP depends_on argument.
+// ParseRefs is ParseTaskRefs with the Client's project as default.
 func (c *Client) ParseRefs(in []string) ([]TaskRef, error) {
 	return ParseTaskRefs(in, c.project)
 }
 
-// Backend exposes the underlying repositories. It exists for the import path
-// in `tm migrate`, which has to write rows verbatim — preserving IDs,
-// timestamps and comment ULIDs — rather than go through the Client's
-// validate-and-emit methods. Ordinary callers should not reach for this.
+// Backend returns the repositories directly, with no checks and no events.
+// `tm migrate` uses it to copy rows as they are. Other callers should use the
+// Client methods.
 func (c *Client) Backend() Backend {
 	return c.backend
 }

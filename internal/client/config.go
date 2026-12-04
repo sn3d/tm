@@ -10,86 +10,68 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config is the merged view of the central registry (~/.tm/config.yaml) and
-// the per-repo preference layers (taskmanager.yaml, taskmanager.local.yaml).
-//
-// Identity — which project a folder belongs to — comes only from the central
-// registry's Mappings. The repo files are preference-only layers now
-// (actor, styling); they are no longer project markers.
+// Config merges the central registry (~/.tm/config.yaml) with the repo
+// files (taskmanager.yaml, taskmanager.local.yaml). Only the central
+// Mappings decide which project a folder belongs to.
 type Config struct {
-	// Backend is retained as the seam where a future github / jira backend
-	// plugs in. Only sqlite is implemented.
+	// Backend names the backend. Only sqlite exists.
 	Backend string            `yaml:"backend,omitempty"`
 	Options map[string]string `yaml:"options,omitempty"`
 
-	// Instances is the named DB registry. A project lives in exactly one
+	// Instances are the named databases. A project is in exactly one
 	// instance.
 	Instances map[string]Instance `yaml:"instances,omitempty"`
 
-	// DefaultInstance names the instance used when a mapping or flag does
-	// not specify one.
+	// DefaultInstance is used when a mapping or flag gives no instance.
 	DefaultInstance string `yaml:"default_instance,omitempty"`
 
-	// Mappings maps an absolute repo folder to "instance/TICKER" (or a bare
-	// "TICKER", meaning DefaultInstance). Keys are absolute,
-	// tilde-expanded and symlink-resolved on both write and lookup.
+	// Mappings maps a repo folder to "instance/TICKER", or to "TICKER" for
+	// DefaultInstance. Keys are absolute paths with symlinks resolved.
 	Mappings map[string]string `yaml:"mappings,omitempty"`
 
-	// Actor is the identity recorded on every journal event the Client emits.
-	// Loaded from YAML; cmd entry points may override after DefaultConfig
-	// returns. Falls back to ActorSystem when empty.
+	// Actor is the actor of the Client's events. Empty means ActorSystem.
 	Actor string `yaml:"actor,omitempty"`
 
-	// Styling overrides the default TUI palette for task states and labels.
-	// Stays global: loaded from ~/.tm/config.yaml and merged with the repo
-	// taskmanager.yaml. Missing entries fall through to built-in defaults at
-	// render time (see internal/tui).
 	Styling Styling `yaml:"styling,omitempty"`
 
-	// Resolved carries the outcome of scope resolution (which instance,
-	// which project, which database). Not loaded from YAML; populated by the
-	// root command's Before hook. A zero value means "no project resolved",
-	// and every command that needs one errors with an actionable message.
+	// Resolved is not in YAML. The root command sets it. A zero value means
+	// no project was found.
 	Resolved Resolved `yaml:"-"`
 }
 
-// Instance is one named database. Only driver "sqlite" is implemented; the
-// field exists so a remote driver can be added without reshaping config.
+// Instance is one named database. Only DriverSQLite exists.
 type Instance struct {
 	Driver string `yaml:"driver,omitempty"`
 	Path   string `yaml:"path,omitempty"`
 }
 
-// Resolved is the answer to "which project, in which database, am I acting
-// on". It is produced by scope.Resolve and carried on Config.
+// Resolved tells which project and database a command uses. scope.Resolve
+// makes it.
 type Resolved struct {
 	Instance string // e.g. "local"
 	Project  string // canonical ticker, e.g. "tm"
 	DBPath   string // expanded absolute path to the sqlite file
-	Root     string // the mapped folder that matched, "" for flag/env overrides
+	Root     string // matched mapped folder; "" for flag or env overrides
 }
 
-// IsZero reports whether no project was resolved.
+// IsZero reports whether no project was found.
 func (r Resolved) IsZero() bool { return r.Project == "" }
 
-// DriverSQLite is the only implemented instance driver.
+// DriverSQLite is the only instance driver.
 const DriverSQLite = "sqlite"
 
 // DefaultInstanceName is the instance `tm init` creates on first run.
 const DefaultInstanceName = "local"
 
-// CfgKey is the context.Value key callers (cmd, internal/mcp, ...) use to
-// stash and retrieve a *Config off a context. The key's identity is the
-// type *Config itself, so any importer reads it back with
+// CfgKey is the context key for a *Config:
 // ctx.Value(client.CfgKey).(*client.Config).
 var CfgKey = (*Config)(nil)
 
 const (
 	// CentralConfigSubpath is the central registry, relative to $HOME.
 	CentralConfigSubpath = ".tm/config.yaml"
-	// legacyGlobalConfigSubpath is the pre-projects global config. It is
-	// still read (so an upgrading user keeps their actor and styling) but
-	// never written.
+	// legacyGlobalConfigSubpath is read so old users keep their actor and
+	// styling. TM never writes it.
 	legacyGlobalConfigSubpath = ".tm/taskmanager.yaml"
 
 	projectConfigFilename = "taskmanager.yaml"
@@ -108,16 +90,9 @@ func CentralConfigPath() (string, error) {
 	return filepath.Join(home, CentralConfigSubpath), nil
 }
 
-// ExpandPath makes a config path absolute: it expands a leading "~",
-// resolves symlinks where possible, and cleans the result.
-//
-// Symlink resolution matters on both write and lookup. Without it
-// /Users/x/repo and a symlink pointing at it would be two different
-// projects — and ~/.tm/taskmanager is already a symlink on the author's
-// machine, so this is a live concern rather than a hypothetical.
-//
-// A path that does not exist yet (a database about to be created) cannot be
-// symlink-resolved; the cleaned absolute form is returned instead.
+// ExpandPath expands "~", makes the path absolute, and resolves symlinks, so
+// a folder and a symlink to it are the same project. When the path does not
+// exist, it returns the clean absolute path. An empty path gives "".
 func ExpandPath(p string) (string, error) {
 	if p == "" {
 		return "", nil
@@ -136,15 +111,11 @@ func ExpandPath(p string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		return resolved, nil
 	}
-	// Not on disk yet (or unreadable): the cleaned absolute path is the best
-	// available answer, and creating the file later makes it canonical.
 	return filepath.Clean(abs), nil
 }
 
-// ExpandDirPath is ExpandPath for a path whose *parent* exists but whose
-// final element may not (a database file inside a real directory). It
-// symlink-resolves the directory and rejoins the base name, so a symlinked
-// parent still collapses to one canonical path.
+// ExpandDirPath is ExpandPath for a file that may not exist yet, such as a
+// new database. It still resolves symlinks in the parent folder.
 func ExpandDirPath(p string) (string, error) {
 	expanded, err := ExpandPath(p)
 	if err != nil {
@@ -156,13 +127,13 @@ func ExpandDirPath(p string) (string, error) {
 	dir, base := filepath.Split(expanded)
 	resolvedDir, err := ExpandPath(filepath.Clean(dir))
 	if err != nil {
-		return expanded, nil //nolint:nilerr // best effort; fall back to the unresolved form
+		return expanded, nil //nolint:nilerr // best effort
 	}
 	return filepath.Join(resolvedDir, base), nil
 }
 
-// ParseMapping splits a mapping value into its instance and canonical
-// ticker. A bare "TICKER" means defaultInstance.
+// ParseMapping splits a mapping value into instance and canonical ticker.
+// It returns an error when there is no instance and defaultInstance is empty.
 //
 //	"local/TM" -> ("local", "tm")
 //	"TM"       -> (defaultInstance, "tm")
@@ -189,14 +160,15 @@ func ParseMapping(value, defaultInstance string) (instance, ticker string, err e
 	return instance, canon, nil
 }
 
-// FormatMapping renders an instance + ticker pair for the mappings map,
-// always fully qualified so the file stays unambiguous if default_instance
-// later changes.
+// FormatMapping always writes the instance, so the mapping stays correct if
+// default_instance changes.
 func FormatMapping(instance, ticker string) string {
 	return instance + "/" + ticker
 }
 
-// InstancePath returns the expanded database path for a named instance.
+// InstancePath returns the expanded database path of an instance. It
+// returns an error for an unknown instance, a driver other than sqlite, or
+// an empty path.
 func (c *Config) InstancePath(name string) (string, error) {
 	inst, ok := c.Instances[name]
 	if !ok {
@@ -213,8 +185,7 @@ func (c *Config) InstancePath(name string) (string, error) {
 	return ExpandDirPath(inst.Path)
 }
 
-// InstanceNames returns the configured instance names in sorted order, for
-// error messages and `tm project` output.
+// InstanceNames returns the instance names, sorted.
 func (c *Config) InstanceNames() []string {
 	out := make([]string, 0, len(c.Instances))
 	for name := range c.Instances {
@@ -224,8 +195,7 @@ func (c *Config) InstanceNames() []string {
 	return out
 }
 
-// sortStrings is a tiny insertion sort to avoid pulling "sort" into this
-// file's imports for one call on a map of a handful of entries.
+// sortStrings is an insertion sort, for a few instance names.
 func sortStrings(in []string) {
 	for i := 1; i < len(in); i++ {
 		for j := i; j > 0 && in[j] < in[j-1]; j-- {
@@ -247,21 +217,14 @@ func ConfigFromYAML(filename string) (*Config, error) {
 	return &cfg, nil
 }
 
-// DefaultConfig loads config layers in this order, with each layer
-// overriding the previous:
+// DefaultConfig loads these files. Each file overrides the files before it:
 //
-//  1. ~/.tm/taskmanager.yaml — the pre-projects global file. Read for
-//     backward compatibility (actor, styling) but never written.
-//  2. ~/.tm/config.yaml — the central registry: instances,
-//     default_instance, mappings, actor, styling.
-//  3. ./taskmanager.yaml — per-repo preference (actor, styling). No longer
-//     a project marker.
-//  4. ./taskmanager.local.yaml — per-user / per-machine overrides, typically
-//     left out of version control.
+//  1. ~/.tm/taskmanager.yaml: old global file (actor, styling).
+//  2. ~/.tm/config.yaml: the central registry.
+//  3. ./taskmanager.yaml: repo settings (actor, styling).
+//  4. ./taskmanager.local.yaml: settings for this user or machine.
 //
-// All files are optional. Scope resolution (which project this directory
-// belongs to) is a separate step — see scope.Resolve — because it depends on
-// cwd and command flags.
+// All files are optional. It does not set Resolved; scope.Resolve does that.
 func DefaultConfig() (*Config, error) {
 	var legacy, central *Config
 	if home, err := os.UserHomeDir(); err == nil {
@@ -300,10 +263,8 @@ func loadOptional(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// mergeConfigs overlays `over` on top of `base`. Scalars win when non-empty;
-// Instances and Mappings merge per key (so a repo file could in principle
-// add a mapping, though in practice only the central registry carries them);
-// styling merges per entry.
+// mergeConfigs puts over on top of base. A non-empty value in over wins.
+// Maps and Styling merge for each key.
 func mergeConfigs(base, over *Config) *Config {
 	merged := &Config{}
 	if base != nil {
@@ -370,10 +331,8 @@ func copyInstanceMap(in map[string]Instance) map[string]Instance {
 	return out
 }
 
-// SaveCentral writes the instances / default_instance / mappings / actor /
-// styling registry to ~/.tm/config.yaml, creating the directory if needed.
-// Only the central fields are written — Resolved and Options are runtime
-// state, and Backend is only written when explicitly set.
+// SaveCentral writes ~/.tm/config.yaml and creates its folder when needed.
+// It does not write Options or Resolved.
 func (c *Config) SaveCentral() error {
 	path, err := CentralConfigPath()
 	if err != nil {
@@ -400,9 +359,8 @@ func (c *Config) SaveCentral() error {
 	return nil
 }
 
-// SetMapping records folder -> instance/TICKER, expanding and
-// symlink-resolving the folder key first so a symlinked path and its target
-// do not become two projects.
+// SetMapping maps folder to instance/TICKER. It expands the folder with
+// ExpandPath.
 func (c *Config) SetMapping(folder, instance, ticker string) error {
 	key, err := ExpandPath(folder)
 	if err != nil {

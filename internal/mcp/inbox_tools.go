@@ -47,9 +47,7 @@ func viewInbox(b *client.Inbox) inboxView {
 func (s *Server) handleInbox(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 
-	// Default to the server-wide actor when none is supplied. Reaching into
-	// As("") would resolve to "system", which is almost never the caller's
-	// real inbox; using the configured actor matches the CLI's behavior.
+	// Use the server actor, not As(""), which gives "system". The CLI does the same.
 	actor := s.c.Actor()
 	if v, ok := args["actor"].(string); ok && v != "" {
 		actor = v
@@ -93,9 +91,8 @@ func (s *Server) handleInbox(_ context.Context, req mcp.CallToolRequest) (*mcp.C
 	return mcp.NewToolResultJSON(viewInbox(box))
 }
 
-// handleInboxAll returns one inbox per project in the instance, each with its
-// own cursor — reading one project's section never marks another's work as
-// seen, which is why cursors are per (actor, project).
+// handleInboxAll returns one inbox per project. Each project has its own
+// cursor, so one project's read does not mark another as seen.
 func (s *Server) handleInboxAll(actor string, peek bool, limit int) (*mcp.CallToolResult, error) {
 	c := s.c.As(actor)
 	var (
@@ -121,8 +118,7 @@ func (s *Server) handleInboxAll(actor string, peek bool, limit int) (*mcp.CallTo
 	})
 }
 
-// trimChanges keeps the most recent `limit` changes, preserving the
-// oldest-first order of what remains.
+// trimChanges keeps the newest `limit` changes, still oldest first.
 func trimChanges(box *client.Inbox, limit int) {
 	if limit > 0 && len(box.RecentChanges) > limit {
 		box.RecentChanges = box.RecentChanges[len(box.RecentChanges)-limit:]

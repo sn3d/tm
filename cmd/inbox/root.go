@@ -64,9 +64,8 @@ var Cmd = &cli.Command{
 	},
 }
 
-// runAll prints one section per project with anything in it, spanning the
-// resolved instance. Each project keeps its own cursor, so reading one
-// project's section never marks another's work as seen.
+// runAll prints one section for each non-empty project in the instance.
+// Each project keeps its own last-seen cursor.
 func runAll(cfg *client.Config, peek bool, limit int, resolver *tui.Resolver) error {
 	c, err := app.NewInstanceClient(cfg)
 	if err != nil {
@@ -160,8 +159,8 @@ func printTaskRow(id, subject, state, parent string) {
 	)
 }
 
-// targetLabel produces the task column. A cross-project view qualifies the
-// ref so the reader can tell which repo an entry came from.
+// targetLabel renders the task column. A cross-project view uses the
+// qualified ref, so the reader sees the project.
 func targetLabel(e client.Event, qualified bool) string {
 	if e.TaskID.IsZero() {
 		return "-"
@@ -172,7 +171,6 @@ func targetLabel(e client.Event, qualified bool) string {
 	return "task " + e.TaskID.ID
 }
 
-// taskRefText renders a task's own ref for the ID column.
 func taskRefText(ref client.TaskID, qualified bool) string {
 	if qualified {
 		return ref.String()

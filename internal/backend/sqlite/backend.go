@@ -18,12 +18,9 @@ type backend struct {
 	cursors      *actorCursorsRepository
 }
 
-// NewBackend opens (or creates) a SQLite database at dbPath, runs any
-// pending migrations, and returns a Backend backed by it. Use ":memory:"
-// for an ephemeral in-memory store.
-//
-// One Backend is one *instance*: it holds every project in that database,
-// which is what lets the cross-project reads work on a single connection.
+// NewBackend opens or creates the SQLite database at dbPath and runs pending
+// migrations. Use ":memory:" for a temporary store.
+// One Backend holds every project in the database.
 func NewBackend(dbPath string) (client.Backend, error) {
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -48,13 +45,8 @@ func NewBackend(dbPath string) (client.Backend, error) {
 	}, nil
 }
 
-// NewBackendFromOptions is the map-keyed variant used by app.NewClient.
-//
-// Options:
-//
-//	db_path  path to the instance's database file, as resolved from
-//	         ~/.tm/config.yaml. ":memory:" gives an ephemeral store, which
-//	         is what tests use.
+// NewBackendFromOptions is NewBackend with the path in opts["db_path"].
+// It returns an error when db_path is empty.
 func NewBackendFromOptions(opts map[string]string) (client.Backend, error) {
 	dbPath := opts["db_path"]
 	if dbPath == "" {
@@ -63,8 +55,7 @@ func NewBackendFromOptions(opts map[string]string) (client.Backend, error) {
 	return NewBackend(dbPath)
 }
 
-// Close releases the underlying connection. Commands are short-lived so this
-// is mostly for tests and the migrate command, which opens many databases.
+// Close closes the database connection.
 func (b *backend) Close() error {
 	return b.db.Close()
 }

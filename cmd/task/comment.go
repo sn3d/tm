@@ -10,9 +10,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// CommentCmd is the top-level `tm comment <id> <text>` command. The author
-// of the comment defaults to the resolved actor (cfg.Actor — same source
-// used to attribute journal events); --who overrides that for one-off uses.
+// CommentCmd is the `tm comment <id> <text>` command. The author is
+// cfg.Actor unless --who is set.
 var CommentCmd = &cli.Command{
 	Name:      "comment",
 	Usage:     "Add a comment to a task",

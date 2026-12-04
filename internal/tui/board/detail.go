@@ -8,8 +8,8 @@ import (
 	"github.com/sn3d/tm/internal/client"
 )
 
-// refBare renders the "#42" form used throughout the board, which is a
-// single-project view where the project is implicit.
+// refBare renders the "#42" form. The board shows one project, so the
+// project name is not necessary.
 func refBare(ref client.TaskID) string {
 	if ref.IsZero() {
 		return ""
@@ -17,11 +17,8 @@ func refBare(ref client.TaskID) string {
 	return "#" + ref.ID
 }
 
-// renderDetail builds the full-screen detail view. Width is the terminal
-// column count; scrollOffset is the row index of the first visible content
-// row (the header always stays anchored at the top — only the body
-// scrolls). The whole block is returned as a string so View can append
-// footer / overlay.
+// renderDetail draws the detail view. The header stays at the top and only
+// the body scrolls; scrollOffset is the first visible body line.
 func renderDetail(d TaskDetail, resolver interface {
 	StateText(client.TaskState) string
 	LabelsText([]string) string
@@ -32,7 +29,6 @@ func renderDetail(d TaskDetail, resolver interface {
 	header := detailHeader(d.Task, resolver, width)
 	body := detailBody(d, resolver, width)
 
-	// Apply the vertical scroll to the body only — header is fixed.
 	bodyLines := strings.Split(body, "\n")
 	if scrollOffset > len(bodyLines) {
 		scrollOffset = len(bodyLines)
@@ -41,9 +37,7 @@ func renderDetail(d TaskDetail, resolver interface {
 		scrollOffset = 0
 	}
 	visible := bodyLines[scrollOffset:]
-	// Cap to remaining vertical space so the footer rendered by View
-	// always lands at the bottom and the help modal can overlay
-	// cleanly.
+	// Leave space for the footer that View appends.
 	maxBodyLines := height - lipgloss.Height(header) - 2 // 2 = footer + spacer
 	if maxBodyLines > 0 && len(visible) > maxBodyLines {
 		visible = visible[:maxBodyLines]
@@ -51,8 +45,7 @@ func renderDetail(d TaskDetail, resolver interface {
 	return header + "\n" + strings.Join(visible, "\n")
 }
 
-// detailHeader renders the always-visible top: ID + subject + state /
-// agent / labels in a one-line summary, then a horizontal rule.
+// detailHeader draws the ID and subject, a line of metadata, and a rule.
 func detailHeader(t client.Task, resolver interface {
 	StateText(client.TaskState) string
 	LabelsText([]string) string
@@ -82,16 +75,13 @@ func detailHeader(t client.Task, resolver interface {
 	return line1 + "\n" + line2 + "\n" + rule
 }
 
-// detailBody renders the description, subtasks and comments sections of
-// the detail view. Returned newline-joined; renderDetail handles
-// scroll-window slicing.
+// detailBody draws the description, subtasks and comments sections.
 func detailBody(d TaskDetail, resolver interface {
 	StateText(client.TaskState) string
 	LabelsText([]string) string
 }, width int) string {
 	var b strings.Builder
 
-	// Description
 	b.WriteString("\n")
 	b.WriteString(titleStyle.Render("Description"))
 	b.WriteString("\n")
@@ -103,7 +93,6 @@ func detailBody(d TaskDetail, resolver interface {
 		b.WriteString("\n")
 	}
 
-	// Subtasks
 	b.WriteString("\n")
 	b.WriteString(titleStyle.Render(fmt.Sprintf("Subtasks (%d)", len(d.Subtasks))))
 	b.WriteString("\n")
@@ -124,7 +113,6 @@ func detailBody(d TaskDetail, resolver interface {
 		}
 	}
 
-	// Comments
 	b.WriteString("\n")
 	b.WriteString(titleStyle.Render(fmt.Sprintf("Comments (%d)", len(d.Comments))))
 	b.WriteString("\n")
@@ -145,9 +133,8 @@ func detailBody(d TaskDetail, resolver interface {
 	return b.String()
 }
 
-// wrapText soft-wraps s at width cells, preserving existing newlines.
-// Long words that exceed width are NOT broken — they overflow gracefully
-// so the user still sees the URL or identifier in full.
+// wrapText wraps s at width cells and keeps the existing newlines. It does
+// not break a long word, so a URL or an ID stays complete.
 func wrapText(s string, width int) string {
 	if width <= 1 {
 		return s

@@ -1,16 +1,8 @@
-// Package mdimport reads the markdown task files the deleted `filestorage`
-// backend used to write: one .md file per task under <dir>/tasks/, with YAML
-// frontmatter and inline HTML-comment comment blocks.
+// Package mdimport reads old markdown task files for `tm migrate`.
+// Each task is one .md file under <dir>/tasks/, with YAML frontmatter and
+// HTML-comment blocks for comments.
 //
-// The backend itself is gone — with all markdown in SQLite its entire reason
-// for existing had been removed, and keeping it would have meant implementing
-// projects, instances and the markdown tables twice. But deleting it is a
-// one-way door: anyone with checked-in markdown task files would have been
-// orphaned. So its parser survives here, read-only, as the import path for
-// `tm migrate`.
-//
-// This package deliberately does not write. Restoring the write path would
-// resurrect the backend, which is not the intent.
+// The package only reads. Do not add a write path.
 package mdimport
 
 import (
@@ -26,9 +18,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Task is one parsed markdown task file, in the storage-agnostic shape the
-// migrate command needs. IDs stay bare here: the project a file belongs to is
-// decided by the importer, not by the file.
+// Task is one parsed task file. IDs have no project, because the importer
+// chooses the project.
 type Task struct {
 	ID            string
 	Subject       string
@@ -68,9 +59,8 @@ type frontmatter struct {
 
 const commentsHeader = "# Comments"
 
-// idSlugSep separates the task ID from the URL-style slug in the filename.
-// Two dashes were used so IDs that themselves contain a single dash (e.g.
-// JIRA-style "TASK-123") round-trip cleanly.
+// idSlugSep separates the ID from the slug in a file name. It is two dashes,
+// so an ID such as "TASK-123" can contain one dash.
 const idSlugSep = "--"
 
 var (
@@ -81,9 +71,8 @@ var (
 	)
 )
 
-// IsFilestorageDir reports whether dir looks like a filestorage data
-// directory, i.e. it has a tasks/ subdirectory containing at least one .md
-// file. Used by `tm migrate` to tell these apart from sqlite project dirs.
+// IsFilestorageDir reports whether dir has a tasks/ subdirectory with at
+// least one .md file.
 func IsFilestorageDir(dir string) bool {
 	entries, err := os.ReadDir(filepath.Join(dir, "tasks"))
 	if err != nil {
@@ -97,12 +86,9 @@ func IsFilestorageDir(dir string) bool {
 	return false
 }
 
-// ReadDir parses every .md file under <dir>/tasks/, sorted by numeric then
-// lexical ID so the import order is deterministic.
-//
-// A file that fails to parse is reported as an error rather than skipped:
-// this is a one-shot migration of data the user cannot otherwise recover, so
-// silently dropping a task would be the worst outcome.
+// ReadDir parses every .md file under <dir>/tasks/, sorted by ID.
+// If one file does not parse, ReadDir returns an error. It does not skip
+// the file, because a lost task cannot come back after the migration.
 func ReadDir(dir string) ([]Task, error) {
 	tasksDir := filepath.Join(dir, "tasks")
 	entries, err := os.ReadDir(tasksDir)
@@ -123,8 +109,7 @@ func ReadDir(dir string) ([]Task, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
-		// Frontmatter is authoritative, but a file whose header lost its id
-		// still carries it in the filename.
+		// If the frontmatter has no id, use the one in the file name.
 		if task.ID == "" {
 			task.ID = IDFromFilename(e.Name())
 		}
@@ -141,7 +126,7 @@ func ReadDir(dir string) ([]Task, error) {
 	return out, nil
 }
 
-// Parse decodes one task file's bytes.
+// Parse decodes one task file.
 func Parse(raw []byte) (*Task, error) {
 	m := frontmatterRE.FindSubmatch(raw)
 	if m == nil {
@@ -196,8 +181,8 @@ func Parse(raw []byte) (*Task, error) {
 	}, nil
 }
 
-// splitBody finds the first H1 (= subject) and the # Comments section,
-// returning subject, description, and the raw comments section.
+// splitBody splits the body at the first H1, which is the subject, and at
+// the "# Comments" section.
 func splitBody(body string) (subject, description, commentsSection string) {
 	if idx := strings.Index(body, "\n"+commentsHeader); idx >= 0 {
 		commentsSection = strings.TrimLeft(body[idx+len("\n"+commentsHeader):], "\n")
@@ -228,9 +213,8 @@ func parseComments(section string) []Comment {
 	return out
 }
 
-// IDFromFilename strips the .md suffix and any --slug tail, returning just
-// the leading ID portion. "1--foo-bar.md" → "1", "TASK-123--foo.md" →
-// "TASK-123", "42.md" → "42".
+// IDFromFilename returns the ID part of a file name:
+// "1--foo-bar.md" gives "1", "TASK-123--foo.md" gives "TASK-123".
 func IDFromFilename(name string) string {
 	stem := strings.TrimSuffix(name, ".md")
 	if i := strings.Index(stem, idSlugSep); i >= 0 {
@@ -239,8 +223,7 @@ func IDFromFilename(name string) string {
 	return stem
 }
 
-// parseTime parses an RFC3339Nano timestamp from frontmatter. Returns a zero
-// time when s is empty so legacy files (predating timestamps) read as zero.
+// parseTime returns the zero time for "", which old files contain.
 func parseTime(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
@@ -248,7 +231,7 @@ func parseTime(s string) (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, s)
 }
 
-// parseInt is a minimal numeric parse used only for sort ordering.
+// parseInt accepts only digits. ReadDir uses it to sort.
 func parseInt(s string) (int, error) {
 	if s == "" {
 		return 0, fmt.Errorf("empty")

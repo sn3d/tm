@@ -14,19 +14,14 @@ type tasksRepository struct {
 	db *sql.DB
 }
 
-// taskColumns is the shared SELECT list for the list paths, which
-// deliberately do NOT join task_descriptions — see GetAll's doc comment.
+// taskColumns is the SELECT list for list queries. It has no description.
 const taskColumns = `project_id, id, subject, state, assigned_agent, parent_id, labels, mode, created_at, updated_at, archived_at`
 
-// Save inserts a new task or updates an existing one in the given project.
-// When t.ID carries no number the next per-project sequential ID is assigned
-// and the full ref written back into t.ID. CreatedAt is stamped on insert and
-// preserved on update; UpdatedAt is refreshed on every save. Both timestamps
-// are written back into t.
-//
-// The dependency list is fully replaced (delete-then-insert) and the
-// description is written to task_descriptions, all inside one transaction, so
-// a task and its body never diverge.
+// Save inserts or updates the task in the project.
+// If t.ID has no ID, Save gives it the next ID in the project.
+// Save writes the final ID, CreatedAt, and UpdatedAt back into t.
+// An update keeps the stored CreatedAt.
+// The task, its description, and its full dependency list commit together.
 func (tr *tasksRepository) Save(project string, t *client.Task) error {
 	canon, err := client.CanonicalTicker(project)
 	if err != nil {
@@ -46,9 +41,7 @@ func (tr *tasksRepository) Save(project string, t *client.Task) error {
 		}
 		t.ID = client.TaskRef{Project: canon, ID: next}
 	} else {
-		// Normalise: the caller may have handed us a ref whose project half
-		// is empty (built from a bare ID) — the project argument is
-		// authoritative for where the row lands.
+		// The project argument wins over the project in t.ID, which can be empty.
 		t.ID = client.TaskRef{Project: canon, ID: t.ID.ID}
 	}
 	if t.State == "" {
@@ -58,11 +51,7 @@ func (tr *tasksRepository) Save(project string, t *client.Task) error {
 		t.Mode = client.TaskModeDefault
 	}
 
-	// CreatedAt resolution, in priority order:
-	//   1. existing stored value (preserve across updates)
-	//   2. caller-supplied non-zero value (import path, or legacy row
-	//      whose stored column is '' getting a real timestamp)
-	//   3. now (fresh insert with no caller hint)
+	// CreatedAt order: the stored value, then the caller's value (imports), then now.
 	now := time.Now().UTC()
 	existing, err := loadTaskCreatedAt(tx, t.ID)
 	if err != nil {
@@ -81,8 +70,7 @@ func (tr *tasksRepository) Save(project string, t *client.Task) error {
 		return fmt.Errorf("marshal labels for task %s: %w", t.ID, err)
 	}
 
-	// archived_at is NULL when not archived; non-NULL is RFC3339Nano. Use
-	// sql.NullString so the driver writes a real SQL NULL rather than ''.
+	// Write a real NULL, not '', when the task is not archived.
 	var archivedAt sql.NullString
 	if t.ArchivedAt != nil {
 		archivedAt = sql.NullString{String: t.ArchivedAt.Format(time.RFC3339Nano), Valid: true}
@@ -128,10 +116,8 @@ func (tr *tasksRepository) Save(project string, t *client.Task) error {
 	return nil
 }
 
-// loadTaskCreatedAt returns the existing created_at for a task within the
-// current transaction. Returns (nil, nil) when the row doesn't exist,
-// (&zero, nil) when the row exists with no stored timestamp (legacy rows
-// from before this column existed).
+// loadTaskCreatedAt returns (nil, nil) if the task does not exist, and a
+// zero time if the row has an empty created_at (old rows).
 func loadTaskCreatedAt(tx *sql.Tx, ref client.TaskID) (*time.Time, error) {
 	var createdStr string
 	err := tx.QueryRow(`SELECT created_at FROM tasks WHERE project_id = ? AND id = ?`,
@@ -153,8 +139,7 @@ func loadTaskCreatedAt(tx *sql.Tx, ref client.TaskID) (*time.Time, error) {
 	return &ts, nil
 }
 
-// GetByID returns the task the ref addresses, or (nil, nil) when no such row
-// exists. The description IS joined in — this is the detail-view path.
+// GetByID returns the task with its description, or (nil, nil) if it does not exist.
 func (tr *tasksRepository) GetByID(ref client.TaskID) (*client.Task, error) {
 	if ref.Project == "" || ref.ID == "" {
 		return nil, nil
@@ -200,12 +185,9 @@ func (tr *tasksRepository) GetByID(ref client.TaskID) (*client.Task, error) {
 	return &t, nil
 }
 
-// GetAll returns every task in the project, ordered by UpdatedAt descending
-// (most recently changed first). ID breaks ties.
-//
-// Description is NOT populated — use GetByID for a task's body. Board and
-// list views render subject, state and labels; pulling every description
-// body to draw a board is waste.
+// GetAll returns every task in the project, most recently updated first.
+// It does not load descriptions, because lists do not show them.
+// Use GetByID to get a description.
 func (tr *tasksRepository) GetAll(project string) ([]client.Task, error) {
 	canon, err := client.CanonicalTicker(project)
 	if err != nil {
@@ -216,11 +198,9 @@ func (tr *tasksRepository) GetAll(project string) ([]client.Task, error) {
 	return tr.queryTasks(q, canon)
 }
 
-// GetByParent returns every task in the ref's project whose parent_id matches
-// the ref's ID. Pass a ref with an empty ID (but a set Project) to list that
-// project's top-level tasks.
-//
-// Description is NOT populated, for the same reason as GetAll.
+// GetByParent returns the children of parentRef, without descriptions.
+// An empty parentRef.ID gives the project's top-level tasks.
+// An empty parentRef.Project is an error.
 func (tr *tasksRepository) GetByParent(parentRef client.TaskID) ([]client.Task, error) {
 	if parentRef.Project == "" {
 		return nil, fmt.Errorf("list tasks by parent: no project in reference %q", parentRef)
@@ -274,13 +254,9 @@ func (tr *tasksRepository) queryTasks(q string, args ...any) ([]client.Task, err
 	return tasks, nil
 }
 
-// hydrateTaskScalars fills the parsed non-dependency scalars on t from their
-// raw TEXT-column representations. Empty `labels` and `mode` (from rows
-// inserted before earlier migrations) decode to nil and TaskModeDefault. An
-// invalid archived_at sql.NullString decodes to a nil ArchivedAt.
-//
-// parentBare is the stored bare parent id; it is re-qualified with the row's
-// own project because parent links are same-project by definition.
+// hydrateTaskScalars fills t from raw column values. Empty labels and mode
+// from old rows become nil and TaskModeDefault.
+// The parent gets the row's project, because a parent is always in the same project.
 func hydrateTaskScalars(t *client.Task, projectID, parentBare, state, labelsStr, modeStr, createdStr, updatedStr string, archivedRaw sql.NullString) error {
 	if parentBare != "" {
 		t.ParentID = client.TaskRef{Project: projectID, ID: parentBare}
@@ -320,8 +296,7 @@ func hydrateTaskScalars(t *client.Task, projectID, parentBare, state, labelsStr,
 	return nil
 }
 
-// marshalLabels encodes the label slice as a JSON array for the labels TEXT
-// column. nil and empty slices both encode as `[]` for round-trip stability.
+// marshalLabels stores nil and empty slices as "[]".
 func marshalLabels(labels []string) (string, error) {
 	if len(labels) == 0 {
 		return "[]", nil
@@ -333,8 +308,7 @@ func marshalLabels(labels []string) (string, error) {
 	return string(b), nil
 }
 
-// unmarshalLabels decodes a JSON array from the labels TEXT column. The empty
-// string (legacy rows predating the column) and "[]" both return nil.
+// unmarshalLabels returns nil for "" (old rows) and for "[]".
 func unmarshalLabels(s string) ([]string, error) {
 	if s == "" || s == "[]" {
 		return nil, nil
@@ -349,8 +323,7 @@ func unmarshalLabels(s string) ([]string, error) {
 	return out, nil
 }
 
-// parseSQLTime parses an RFC3339Nano timestamp from a TEXT column. An empty
-// string (from legacy rows predating the column) becomes zero time.
+// parseSQLTime returns the zero time for "", which old rows contain.
 func parseSQLTime(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
@@ -371,8 +344,7 @@ func (tr *tasksRepository) loadDeps(ref client.TaskID) ([]client.TaskID, error) 
 		if err := rows.Scan(&dep); err != nil {
 			return nil, fmt.Errorf("scan dep row for task %s: %w", ref, err)
 		}
-		// Dependencies are same-project by definition, so the stored bare id
-		// re-qualifies with the dependent's own project.
+		// A dependency is always in the same project.
 		out = append(out, client.TaskRef{Project: ref.Project, ID: dep})
 	}
 	if err := rows.Err(); err != nil {

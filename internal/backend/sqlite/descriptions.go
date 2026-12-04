@@ -13,9 +13,7 @@ type descriptionsRepository struct {
 	db *sql.DB
 }
 
-// Get returns the task's description body, or "" when no row exists. Rows are
-// created lazily, so "no row" and "empty body" are the same answer — which
-// is why this returns a plain string rather than (string, bool).
+// Get returns the task's description, or "" if it has none.
 func (dr *descriptionsRepository) Get(ref client.TaskID) (string, error) {
 	if ref.Project == "" || ref.ID == "" {
 		return "", nil
@@ -33,9 +31,8 @@ func (dr *descriptionsRepository) Get(ref client.TaskID) (string, error) {
 	return body, nil
 }
 
-// Set writes (or clears) the description. Writing "" deletes the row rather
-// than storing an empty body, keeping the lazy-row invariant intact so a
-// task with no description never costs a row.
+// Set writes the description. An empty body deletes the row, so a task
+// with no description has no row.
 func (dr *descriptionsRepository) Set(ref client.TaskID, body string) error {
 	if ref.Project == "" || ref.ID == "" {
 		return fmt.Errorf("set description: incomplete task reference %q", ref)
@@ -54,9 +51,8 @@ func (dr *descriptionsRepository) Set(ref client.TaskID, body string) error {
 	return nil
 }
 
-// saveDescriptionTx is the shared write path, used both by this repository
-// and by tasksRepository.Save so a task and its body are always written in
-// one transaction.
+// saveDescriptionTx writes the description in tx. tasksRepository.Save uses it
+// too, so a task and its description commit together.
 func saveDescriptionTx(tx *sql.Tx, ref client.TaskID, body string, updatedAt time.Time) error {
 	if body == "" {
 		if _, err := tx.Exec(

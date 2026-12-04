@@ -1,6 +1,5 @@
-// Package picker hosts the BubbleTea project picker `tm init` shows when
-// stdout is a terminal. It is a separate package from internal/tui/board so
-// the two models don't share key handling by accident.
+// Package picker is the BubbleTea project picker that `tm init` shows when
+// stdout is a terminal.
 package picker
 
 import (
@@ -22,16 +21,12 @@ var (
 
 // Result is what the picker returns to `tm init`.
 type Result struct {
-	// Ticker is the chosen (or newly entered) project ticker, canonical.
-	Ticker string
-	// DisplayName preserves the casing the user typed for a new project.
-	DisplayName string
-	// Name is the human-readable name entered for a new project.
-	Name string
-	// Created reports whether the user chose "+ Create a new project".
-	Created bool
-	// Cancelled reports that the user aborted (q / esc / ctrl-c). The caller
-	// must write nothing in that case.
+	Ticker      string // canonical form
+	DisplayName string // the ticker as the user typed it
+	Name        string
+	Created     bool // the user made a new project
+	// Cancelled means the user stopped the picker. Then the caller must
+	// write nothing.
 	Cancelled bool
 }
 
@@ -60,8 +55,7 @@ type Model struct {
 	done        bool
 }
 
-// NewModel builds the picker. projects should already exclude archived ones —
-// archive is what hides a project from pickers.
+// NewModel returns the picker. projects must not contain archived projects.
 func NewModel(instance, dbPath, folder string, projects []client.Project, counts map[string]int) Model {
 	return Model{
 		instance: instance,
@@ -72,13 +66,13 @@ func NewModel(instance, dbPath, folder string, projects []client.Project, counts
 	}
 }
 
-// Result returns the user's choice. Valid once the program has exited.
+// Result returns the user's choice. It is valid after the program stops.
 func (m Model) Result() Result { return m.result }
 
 func (m Model) Init() tea.Cmd { return nil }
 
 // createIndex is the cursor position of the "+ Create a new project" row,
-// which always sits after the existing projects.
+// after the last project.
 func (m Model) createIndex() int { return len(m.projects) }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -128,8 +122,8 @@ func (m Model) updateSelect(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) updateTicker(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "ctrl+c", "esc":
-		// esc backs out to the list rather than quitting, so a mistyped
-		// "create" is recoverable without restarting.
+		// Go back to the list, so the user can undo a wrong "create".
+		// Note: ctrl+c also goes back here, but the footer says "cancel".
 		m.mode = modeSelect
 		m.tickerInput = ""
 		m.errMsg = ""
@@ -173,8 +167,8 @@ func (m Model) updateName(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		canon, err := client.CanonicalTicker(m.tickerInput)
 		if err != nil {
-			// Unreachable: the ticker screen already validated. Returning to
-			// it beats quitting with a bad value.
+			// The ticker screen already checked the value, so this should
+			// not occur. Go back to that screen and do not quit.
 			m.errMsg = err.Error()
 			m.mode = modeTicker
 			return m, nil
@@ -269,7 +263,7 @@ func (m Model) footer() string {
 	}
 }
 
-// pad right-pads to n display cells, counting runes so multibyte names align.
+// pad pads s with spaces to n display cells.
 func pad(s string, n int) string {
 	w := lipgloss.Width(s)
 	if w >= n {
@@ -278,8 +272,8 @@ func pad(s string, n int) string {
 	return s + strings.Repeat(" ", n-w)
 }
 
-// Run shows the picker and returns the user's choice. The caller is
-// responsible for having verified that stdout is a TTY.
+// Run shows the picker and returns the user's choice. The caller must make
+// sure that stdout is a TTY.
 func Run(m Model) (Result, error) {
 	final, err := tea.NewProgram(m).Run()
 	if err != nil {

@@ -40,12 +40,11 @@ var newCmd = &cli.Command{
 	},
 }
 
-// Create validates the ticker, refuses a duplicate, and inserts the row.
-// Shared with `tm init --new` so both paths apply identical validation.
+// Create validates the ticker, rejects a duplicate and saves the project.
+// `tm init --new` uses it too.
 //
-// DisplayName preserves the caller's casing while Ticker is canonicalised,
-// which is what lets `TM` print as `TM` while `tm` and `TM` address the same
-// project.
+// Ticker is canonical, but DisplayName keeps the caller's casing. So `TM`
+// prints as `TM`, and `tm` and `TM` address the same project.
 func Create(c *client.Client, rawTicker, name string) (*client.Project, error) {
 	canon, err := client.CanonicalTicker(rawTicker)
 	if err != nil {

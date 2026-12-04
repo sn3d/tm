@@ -9,16 +9,14 @@ import (
 	"github.com/sn3d/tm/internal/client"
 )
 
-// eventView is the JSON shape returned for events. Timestamp is encoded as
-// RFC3339Nano so agents see explicit precision.
+// eventView is the JSON shape of a journal event.
 type eventView struct {
 	ID        string `json:"id"`
 	Timestamp string `json:"ts"`
 	Actor     string `json:"actor"`
 	Kind      string `json:"kind"`
 	Project   string `json:"project,omitempty"`
-	// TaskID is the qualified TICKER/#id string form, so an event read from a
-	// cross-project journal is unambiguous.
+	// TaskID has the TICKER/#id form, so it is clear across projects.
 	TaskID  string         `json:"task_id,omitempty"`
 	Payload map[string]any `json:"payload,omitempty"`
 }
@@ -38,8 +36,6 @@ func viewEvent(e client.Event) eventView {
 func (s *Server) handleJournalList(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 
-	// all_projects spans every project in the instance; otherwise the
-	// journal is scoped to the call's project.
 	allProjects, _ := args["all_projects"].(bool)
 	c := s.c
 	if !allProjects {
@@ -88,8 +84,7 @@ func (s *Server) handleJournalList(_ context.Context, req mcp.CallToolRequest) (
 		}
 		filter.Since = ts
 	}
-	// limit arrives as float64 from JSON; default to 50 when absent so a
-	// naive call doesn't dump the entire journal.
+	// Default to 50, so a call without limit does not return the full journal.
 	filter.Limit = 50
 	if v, ok := args["limit"].(float64); ok {
 		filter.Limit = int(v)

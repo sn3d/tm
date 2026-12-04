@@ -5,9 +5,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// newCommentTextarea builds a fresh focused textarea sized for the modal.
-// Width comes from commentTextareaWidth so the modal stays inside the
-// frame border lipgloss draws around it.
+// newCommentTextarea returns a new focused textarea for the comment modal.
 func newCommentTextarea(width int) textarea.Model {
 	ta := textarea.New()
 	ta.Placeholder = "Type your comment. Markdown is supported."
@@ -19,9 +17,7 @@ func newCommentTextarea(width int) textarea.Model {
 	return ta
 }
 
-// commentTextareaWidth gives the textarea its inner width given the
-// overall terminal width. Keeps the modal pleasant on both 80- and
-// 200-column terminals.
+// commentTextareaWidth returns the textarea width, from 40 to 100 columns.
 func commentTextareaWidth(termWidth int) int {
 	w := termWidth - 8
 	if w < 40 {
@@ -33,9 +29,7 @@ func commentTextareaWidth(termWidth int) int {
 	return w
 }
 
-// renderCommentModal wraps the textarea in a bordered panel with a title
-// and a footer hint. Sits in the middle of the screen via lipgloss.Place
-// in View.
+// renderCommentModal draws the textarea in a panel with a title and a hint.
 func renderCommentModal(area string) string {
 	title := titleStyle.Render("Add comment")
 	hint := dimStyle.Render("ctrl+s submit  ·  esc cancel")

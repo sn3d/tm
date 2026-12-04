@@ -10,13 +10,9 @@ import (
 	"github.com/sn3d/tm/internal/client"
 )
 
-// clientFor returns the Server's Client, rebound to the per-call actor and
-// project when those args are present.
-//
-// `project` defaults to the cwd mapping the server started under, so an agent
-// that never passes it keeps today's behaviour. Passing it reaches another
-// project in the SAME instance on the same connection — there is no
-// cross-instance hop.
+// clientFor returns the Server's Client, bound to the call's actor and
+// project if the args have them. It returns an error if no project is set.
+// The project must be in the same instance.
 func (s *Server) clientFor(args map[string]any) (*client.Client, error) {
 	c := s.c
 	if v, ok := args["actor"].(string); ok && v != "" {
@@ -36,10 +32,8 @@ func (s *Server) clientFor(args map[string]any) (*client.Client, error) {
 	return c, nil
 }
 
-// refFromArgs reads the required "id" argument and resolves it against the
-// call's project. Accepts every documented form — "42", "#42", "tm/42",
-// "TM/#42" — so an agent holding a bare id from before this change keeps
-// working inside its own project.
+// refFromArgs reads the required "id" argument in any form, such as "42"
+// or "TM/#42". A bare number uses the call's project.
 func refFromArgs(c *client.Client, args map[string]any) (client.TaskID, error) {
 	raw, ok := args["id"].(string)
 	if !ok || raw == "" {
@@ -52,9 +46,7 @@ func refFromArgs(c *client.Client, args map[string]any) (client.TaskID, error) {
 	if ref.IsZero() {
 		return client.TaskRef{}, fmt.Errorf("missing required argument: id")
 	}
-	// A qualified id that disagrees with the call's project is a caller bug,
-	// not something to silently resolve one way or the other. Saying which
-	// two values conflict is more useful than a bare "not found".
+	// Do not guess which project is correct. Show the conflict to the caller.
 	if ref.Project != c.Project() {
 		return client.TaskRef{}, fmt.Errorf(
 			"task %s is in project %q but this call targets project %q; "+
@@ -64,14 +56,10 @@ func refFromArgs(c *client.Client, args map[string]any) (client.TaskID, error) {
 	return ref, nil
 }
 
-// taskView is the JSON shape returned for tasks. State is encoded as its
-// string form for agent-friendliness. The internal Mode field is not
-// exposed — agents use `labels` for type/category. ArchivedAt is omitted
-// when nil so active tasks don't gain a noisy field.
+// taskView is the JSON shape of a task. It does not show Mode, because
+// agents use labels for the task type.
 type taskView struct {
-	// ID is the qualified TICKER/#id string form. Returning a bare "42"
-	// where the agent then operates in a different project is exactly the
-	// bug the qualified form prevents.
+	// ID has the TICKER/#id form, so an agent cannot use it in the wrong project.
 	ID            string   `json:"id"`
 	Project       string   `json:"project"`
 	Subject       string   `json:"subject"`
@@ -103,10 +91,8 @@ func viewTask(t client.Task) taskView {
 	return v
 }
 
-// dependsOnFromArgs reads the optional "depends_on" MCP argument, which can
-// arrive either as a JSON array of strings or as a comma-separated string.
-// Returns (deps, true, nil) when the field was present, (nil, false, nil)
-// when absent, and a non-nil error if the value is malformed.
+// dependsOnFromArgs reads the optional "depends_on" argument, as a JSON array
+// or a comma-separated string. The bool is false if the argument is absent.
 func dependsOnFromArgs(c *client.Client, args map[string]any) ([]client.TaskID, bool, error) {
 	raw, present := args["depends_on"]
 	if !present {
@@ -141,10 +127,9 @@ func dependsOnFromArgs(c *client.Client, args map[string]any) ([]client.TaskID, 
 	return refs, true, nil
 }
 
-// labelsFromArgs reads the optional "labels" MCP argument. Accepts either a
-// JSON array of strings or a comma-separated string. Returns (labels, true,
-// nil) when the field was present, (nil, false, nil) when absent. An empty
-// array (or empty string) is treated as "present and clearing labels".
+// labelsFromArgs reads the optional "labels" argument, as a JSON array or a
+// comma-separated string. The bool is false if the argument is absent.
+// An empty value is present and clears the labels.
 func labelsFromArgs(args map[string]any) ([]string, bool, error) {
 	raw, present := args["labels"]
 	if !present {
@@ -179,9 +164,7 @@ func labelsFromArgs(args map[string]any) ([]string, bool, error) {
 	}
 }
 
-// parseCSVStrings splits a comma-separated string into trimmed non-empty
-// entries. Used by labelsFromArgs and shares the trimming logic with
-// parseCSVIDs but kept separate so the return types stay distinct.
+// parseCSVStrings splits a comma-separated string into trimmed, non-empty entries.
 func parseCSVStrings(raw string) []string {
 	if raw == "" {
 		return nil
@@ -244,8 +227,7 @@ func (s *Server) handleTaskCreate(_ context.Context, req mcp.CallToolRequest) (*
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("create task", err), nil
 	}
-	// The qualified form goes back on the wire so a follow-up call cannot
-	// address the wrong project with a bare number.
+	// Return the TICKER/#id form, so the next call cannot use the wrong project.
 	return mcp.NewToolResultJSON(map[string]string{
 		"id":      id.String(),
 		"project": id.Project,
@@ -337,9 +319,8 @@ func (s *Server) handleTaskList(_ context.Context, req mcp.CallToolRequest) (*mc
 		return mcp.NewToolResultErrorFromErr("invalid archived", err), nil
 	}
 
-	// parent_id picks the base set; label narrows it. label alone hits
-	// the dedicated client lookup; combined with parent_id we list under
-	// the parent and then filter in-process.
+	// parent_id selects the tasks and label filters them.
+	// With no parent_id, the label lookup does the filter.
 	switch {
 	case hasParent:
 		parent, perr := c.ParseRef(parentRaw)
@@ -349,7 +330,7 @@ func (s *Server) handleTaskList(_ context.Context, req mcp.CallToolRequest) (*mc
 		tasks, err = c.GetTasksByParent(parent, archived)
 	case label != "":
 		tasks, err = c.GetTasksByLabel(label, archived)
-		label = "" // already applied by the dedicated lookup
+		label = "" // already applied
 	default:
 		tasks, err = c.ListTasks(archived)
 	}
@@ -397,7 +378,7 @@ func (s *Server) handleTaskArchive(_ context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	// cascade defaults to true when the field is absent or explicitly omitted.
+	// cascade is true unless the caller passes a bool false.
 	cascade := true
 	if v, present := args["cascade"]; present {
 		if b, ok := v.(bool); ok {
@@ -486,8 +467,7 @@ func (s *Server) handleTaskGetComments(_ context.Context, req mcp.CallToolReques
 	})
 }
 
-// commentView is the JSON shape for comments. CreatedAt is exposed now that
-// it is a real column rather than something inferred from the ULID.
+// commentView is the JSON shape of a comment.
 type commentView struct {
 	ID        string `json:"id"`
 	Who       string `json:"who"`
@@ -535,9 +515,7 @@ func (s *Server) handleTaskAddComment(_ context.Context, req mcp.CallToolRequest
 	return mcp.NewToolResultText("ok"), nil
 }
 
-// handleProjectList is the new cross-project discovery tool: an agent that
-// does not know which tickers exist can enumerate them before passing
-// `project` to any other tool.
+// handleProjectList lets an agent find the tickers it can pass as `project`.
 func (s *Server) handleProjectList(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 	includeArchived := false
@@ -571,8 +549,7 @@ func (s *Server) handleProjectList(_ context.Context, req mcp.CallToolRequest) (
 	})
 }
 
-// projectView is the JSON shape for a project. Ticker is the canonical form
-// an agent passes back as the `project` argument.
+// projectView is the JSON shape of a project. Agents pass Ticker as `project`.
 type projectView struct {
 	Ticker      string  `json:"ticker"`
 	DisplayName string  `json:"display_name"`

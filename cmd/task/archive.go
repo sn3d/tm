@@ -10,10 +10,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// ArchiveCmd is the top-level `tm archive <id>` command. Archive is a soft
-// hide: the task keeps its state and stays a valid depends_on target, but it
-// is excluded from default `tm list` and inbox views. Cascades to descendants
-// by default; pass --no-cascade to archive only the named task.
+// ArchiveCmd is the `tm archive <id>` command. An archived task keeps its
+// state and stays a valid depends_on target, but default views hide it.
 var ArchiveCmd = &cli.Command{
 	Name:      "archive",
 	Usage:     "Archive a task (cascades to descendants by default)",

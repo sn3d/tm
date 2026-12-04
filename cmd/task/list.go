@@ -77,8 +77,7 @@ var ListCmd = &cli.Command{
 		})
 
 		resolver := tui.NewResolver(cfg.Styling)
-		// Rows print the qualified TICKER/#id form; the display name is
-		// looked up once rather than per row.
+		// Look up the display name once, not per row.
 		displayName := projectDisplayName(c, c.Project())
 		header := color.New(color.Bold).Sprint
 		fmt.Println(formatRow(header("ID"), header("SUBJECT"), header("STATE"), header("AGENT"), header("LABELS"), header("PARENT")))
@@ -103,10 +102,8 @@ var ListCmd = &cli.Command{
 				labels,
 				parent,
 			)
-			// Archived rows render dimmed end-to-end so the user can tell at a
-			// glance which rows are hidden by default. The state emoji's own
-			// colour escape gets overridden by the wrap — that's intentional;
-			// the dim treatment is the signal.
+			// Dim the whole row to mark it as hidden by default. This also
+			// overrides the state badge colour, on purpose.
 			if t.ArchivedAt != nil {
 				row = color.HiBlackString(row)
 			}
@@ -116,9 +113,8 @@ var ListCmd = &cli.Command{
 	},
 }
 
-// formatRow assembles one aligned row using the fixed column widths. The last
-// column is not padded since there's nothing after it. Returned as a string
-// (not printed) so the caller can wrap archived rows in a dim colour helper.
+// formatRow returns one aligned row. It returns a string, so the caller can
+// dim archived rows.
 func formatRow(id, subject, state, agent, labels, parent string) string {
 	return tui.PadRight(id, tui.ColIDWidth) +
 		tui.PadRight(subject, tui.ColSubjectWidth) +

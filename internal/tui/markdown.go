@@ -8,10 +8,8 @@ import (
 	"golang.org/x/term"
 )
 
-// Markdown renders markdown text for terminal display: headings, bold, code,
-// lists, etc. When stdout is not a TTY (piped, redirected, CI), or rendering
-// fails, the input is returned unchanged so downstream consumers see clean
-// markdown source rather than ANSI escapes.
+// Markdown renders markdown for the terminal. If rendering fails, it returns
+// s unchanged. If stdout is not a TTY, it renders without ANSI colors.
 func Markdown(s string) string {
 	if s == "" {
 		return s

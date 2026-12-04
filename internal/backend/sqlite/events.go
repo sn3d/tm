@@ -30,9 +30,7 @@ func (er *eventsRepository) Append(e *client.Event) error {
 	if err != nil {
 		return fmt.Errorf("marshal event payload: %w", err)
 	}
-	// project_id is stored separately from the task reference so the journal
-	// survives project deletion (it is deliberately not a foreign key), and
-	// so cross-project queries can filter without parsing task_id.
+	// project_id is not a foreign key, so the journal survives project deletion.
 	project := e.Project
 	if project == "" && !e.TaskID.IsZero() {
 		project = e.TaskID.Project
@@ -52,8 +50,7 @@ func (er *eventsRepository) List(filter client.EventFilter) ([]client.Event, err
 		conds []string
 		args  []any
 	)
-	// An explicit project narrows to one journal; an empty Project means
-	// "every project in this instance", which is what JournalAll wants.
+	// An empty Project means every project.
 	if filter.Project != "" {
 		conds = append(conds, "project_id = ?")
 		args = append(args, filter.Project)
@@ -61,9 +58,7 @@ func (er *eventsRepository) List(filter client.EventFilter) ([]client.Event, err
 	if !filter.TaskID.IsZero() {
 		conds = append(conds, "task_id = ?")
 		args = append(args, filter.TaskID.ID)
-		// A task reference also pins the project, even when the caller did
-		// not set Project — without this, bare ids would collide across
-		// projects that both number a task 42.
+		// Filter by the task's project too, because two projects can both have task 42.
 		if filter.Project == "" && filter.TaskID.Project != "" {
 			conds = append(conds, "project_id = ?")
 			args = append(args, filter.TaskID.Project)
@@ -81,9 +76,7 @@ func (er *eventsRepository) List(filter client.EventFilter) ([]client.Event, err
 			args = append(args, string(k))
 		}
 	}
-	// Bounds are compared lexicographically against the stored ts strings,
-	// which are always UTC ("Z"). Normalize to UTC so a caller passing a
-	// local-zone bound (e.g. from CurrentWeek) compares correctly.
+	// ts is a UTC string compared as text, so the bounds must be UTC too.
 	if !filter.Since.IsZero() {
 		conds = append(conds, "ts > ?")
 		args = append(args, filter.Since.UTC().Format(time.RFC3339Nano))

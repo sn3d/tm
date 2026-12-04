@@ -6,22 +6,16 @@ import (
 	"strings"
 )
 
-// TickerMaxLen caps a project ticker. Short enough that `TICKER/#id` stays
-// scannable in a terminal column, long enough for a readable name
-// ("infrastructure" is 14).
+// TickerMaxLen is the max ticker length. It keeps `TICKER/#id` short in a
+// terminal column but fits a name like "infrastructure".
 const TickerMaxLen = 15
 
-// tickerRE is the ticker charset: must start with a letter, then
-// alphanumerics and dashes. `_` and `/` are deliberately absent — `/` is the
-// TaskRef separator and `_` would invite confusion with slugs. Dash is fine
-// since it never appears in the ref grammar.
+// tickerRE does not allow `/` because it separates parts of a TaskRef.
+// It does not allow `_` so tickers do not look like slugs.
 var tickerRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,14}$`)
 
-// CanonicalTicker lowercases and validates a ticker. Tickers are
-// case-insensitive: `TM`, `tm` and `Tm` all address the same project, and the
-// canonical (stored, compared) form is lowercase. The projects table carries
-// a separate display_name column so canonicalisation never loses the user's
-// presentation intent.
+// CanonicalTicker trims, validates and lowercases a ticker. Tickers are not
+// case-sensitive, so `TM` and `tm` are the same project.
 func CanonicalTicker(s string) (string, error) {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -35,20 +29,15 @@ func CanonicalTicker(s string) (string, error) {
 	return strings.ToLower(trimmed), nil
 }
 
-// DeriveTicker turns an arbitrary string (typically a directory name) into a
-// usable ticker, best-effort. Used by migration 00006 and `tm migrate` to
-// guess a placeholder from a sanitized path like
-// "-Users-zdenkovrabel-unravela-tm" → "tm", so upgrading stays zero-touch.
-//
-// The last path-ish segment is preferred because it is the repo name, which
-// is nearly always the right ticker. Returns ("", false) when nothing usable
-// survives, letting the caller fall back to a generic name.
+// DeriveTicker guesses a ticker from a string such as a directory name. It
+// uses the last usable segment, because that is usually the repo name:
+// "-Users-me-src-tm" gives "tm". It returns ("", false) when no segment is
+// usable.
 func DeriveTicker(s string) (string, bool) {
 	segments := strings.FieldsFunc(s, func(r rune) bool {
 		return r == '-' || r == '/' || r == '_' || r == '.' || r == ' '
 	})
-	// Walk from the end: the trailing segment is the repo name. Skip
-	// segments that cannot start a ticker (e.g. a trailing "2" in "repo-2").
+	// Skip segments that cannot be a ticker, such as "2" in "repo-2".
 	for i := len(segments) - 1; i >= 0; i-- {
 		if cand, ok := sanitizeTickerCandidate(segments[i]); ok {
 			return cand, true
@@ -57,9 +46,8 @@ func DeriveTicker(s string) (string, bool) {
 	return "", false
 }
 
-// sanitizeTickerCandidate strips characters outside the ticker charset and
-// truncates to TickerMaxLen. Returns ("", false) when the result would not be
-// a valid ticker (empty, or not starting with a letter).
+// sanitizeTickerCandidate keeps only letters and digits, removes leading
+// digits, and cuts to TickerMaxLen. It returns ("", false) when nothing stays.
 func sanitizeTickerCandidate(s string) (string, bool) {
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
@@ -69,7 +57,6 @@ func sanitizeTickerCandidate(s string) (string, bool) {
 		}
 	}
 	out := b.String()
-	// Trim leading digits so the result starts with a letter.
 	out = strings.TrimLeft(out, "0123456789")
 	if out == "" {
 		return "", false

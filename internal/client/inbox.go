@@ -7,44 +7,31 @@ import (
 	"time"
 )
 
-// Inbox is the per-actor view of "what needs my attention now and what
-// changed since I last looked". Tasks are the current open/active items
-// assigned to the actor; RecentChanges is the slice of journal events
-// touching those items (or reassignments TO the actor) since LastSeenAt.
-// Resumable is the subset of Tasks whose UpdatedAt is after LastSeenAt —
-// i.e. tasks the agent owns that changed since the last heartbeat (typically
-// a reply on a blocked task or a reassignment back).
+// Inbox shows an actor what needs work now and what changed since LastSeenAt.
 //
-// Handoff model — no unread bits, no per-event read state. Work moves
-// between actors via two coupled changes on the task: set the next state
-// (e.g. in_review, blocked) AND reassign to whoever should act next. The
-// task then leaves the previous owner's inbox (different assignee) and
-// appears in the new owner's inbox; on the new owner's next heartbeat it
-// also lands in Resumable because UpdatedAt advanced past their LastSeenAt.
-// Terminal states (done, cancelled) drop the task from any inbox via the
-// category filter.
+// There is no "unread" flag. To hand off work, an actor changes the state
+// and assigns the task to the next actor. The task then moves to the new
+// actor's inbox. Done and cancelled tasks are in no inbox.
 type Inbox struct {
-	Actor string
-	// Project is the canonical ticker this inbox was computed for. A
-	// cross-project inbox (InboxAll) leaves it empty and tags each task and
-	// event with its own project instead.
-	Project       string
-	Tasks         []Task
-	Resumable     []Task
+	Actor   string
+	Project string
+	// Tasks are the open and active tasks assigned to the actor.
+	Tasks []Task
+	// Resumable are the Tasks that changed after LastSeenAt.
+	Resumable []Task
+	// RecentChanges are events by other actors after LastSeenAt, on Tasks or
+	// assigning a task to the actor. Oldest first.
 	RecentChanges []Event
 	LastSeenAt    time.Time
 }
 
-// Inbox returns the actor's inbox AND advances their last-seen cursor to now.
-// Calling Inbox twice in a row shows only events that arrived between the
-// two calls. The cursor advance happens after the read, so a cursor-write
-// failure is logged but does not invalidate the returned snapshot.
+// Inbox returns the actor's inbox and moves their cursor to now, so the next
+// call shows only newer events. If the cursor write fails, Inbox only logs it.
 func (c *Client) Inbox(actor string) (*Inbox, error) {
 	return c.inbox(actor, true)
 }
 
-// PeekInbox returns the inbox WITHOUT advancing the cursor. Use it for
-// "show me what's new" without marking it as seen.
+// PeekInbox is Inbox without moving the cursor.
 func (c *Client) PeekInbox(actor string) (*Inbox, error) {
 	return c.inbox(actor, false)
 }
@@ -57,8 +44,6 @@ func (c *Client) inbox(actor string, advance bool) (*Inbox, error) {
 	return c.inboxFor(actor, project, advance)
 }
 
-// inboxFor computes one project's inbox. Split out of inbox so InboxAll can
-// reuse it per project without rebinding a Client each time.
 func (c *Client) inboxFor(actor, project string, advance bool) (*Inbox, error) {
 	if actor == "" {
 		return nil, fmt.Errorf("inbox: actor is required")
@@ -95,8 +80,6 @@ func (c *Client) inboxFor(actor, project string, advance bool) (*Inbox, error) {
 	}, nil
 }
 
-// resumableTasks picks the tasks the actor owns that changed since their
-// last heartbeat. Order is inherited from `tasks` (UpdatedAt desc, ID tie).
 func resumableTasks(tasks []Task, lastSeen time.Time) []Task {
 	out := make([]Task, 0, len(tasks))
 	for _, t := range tasks {
@@ -117,9 +100,7 @@ func (c *Client) assignedTasks(actor, project string) ([]Task, error) {
 		if t.AssignedAgent != actor {
 			continue
 		}
-		// Archive is a stronger signal than state — even an in_progress
-		// task is hidden from the inbox once archived. If the agent needs
-		// to act on it, they unarchive first.
+		// Hide archived tasks, even when they are in progress.
 		if t.ArchivedAt != nil {
 			continue
 		}
@@ -132,9 +113,8 @@ func (c *Client) assignedTasks(actor, project string) ([]Task, error) {
 	return out, nil
 }
 
-// sortTasksByRecency orders tasks most-recently-updated first, with the ref
-// breaking ties. Comparing on the ref string keeps the order total and
-// deterministic across projects, which a cross-project inbox needs.
+// sortTasksByRecency sorts newest first. The ref breaks ties, so the order
+// is stable across projects too.
 func sortTasksByRecency(tasks []Task) {
 	sort.SliceStable(tasks, func(i, j int) bool {
 		if !tasks[i].UpdatedAt.Equal(tasks[j].UpdatedAt) {
@@ -144,10 +124,7 @@ func sortTasksByRecency(tasks []Task) {
 	})
 }
 
-// recentChanges returns events since `since` that involve the actor: either
-// the event touches an item currently assigned to them, or it is a
-// reassignment to them. Events authored by the actor are excluded — your own
-// actions are not news. Output is oldest-first for chronological reading.
+// recentChanges skips the actor's own events, because they are not news.
 func (c *Client) recentChanges(actor, project string, tasks []Task, since time.Time) ([]Event, error) {
 	events, err := c.backend.Events().List(EventFilter{Project: project, Since: since})
 	if err != nil {
@@ -172,8 +149,6 @@ func (c *Client) recentChanges(actor, project string, tasks []Task, since time.T
 	return out, nil
 }
 
-// sortEventsChronologically orders events oldest-first for reading, with the
-// ULID breaking ties.
 func sortEventsChronologically(events []Event) {
 	sort.SliceStable(events, func(i, j int) bool {
 		if events[i].Timestamp.Equal(events[j].Timestamp) {

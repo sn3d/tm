@@ -11,9 +11,8 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-// archiveCmd hides a project from pickers and lists. Archive over delete:
-// destroying a project would destroy its tasks, comments and journal. An
-// explicit --purge can come later if genuinely wanted.
+// archiveCmd hides a project from pickers and lists. It does not delete,
+// because that would destroy the tasks, comments and journal.
 var archiveCmd = &cli.Command{
 	Name:      "archive",
 	Usage:     "Archive a project (hides it from pickers and lists; its data is kept)",

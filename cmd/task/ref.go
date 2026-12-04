@@ -4,17 +4,9 @@ import (
 	"github.com/sn3d/tm/internal/client"
 )
 
-// displayRef renders a task reference the way every command prints it:
-// qualified, using the project's preferred casing — `TM/#42`.
-//
-// Output is always qualified even in a single-project command. Returning a
-// bare `42` is exactly the ambiguity the qualified form exists to remove: an
-// agent that reads `42` and then operates in a different project writes to
-// the wrong task.
-//
-// The display name is looked up once per call. A lookup failure falls back to
-// the canonical lowercase form rather than failing the command — the ref is
-// still correct and addressable, just not in the user's casing.
+// displayRef renders a qualified ref in the project's display casing, e.g.
+// `TM/#42`. It never returns a bare `42`: an agent could use that in another
+// project and change the wrong task.
 func displayRef(c *client.Client, ref client.TaskID) string {
 	if ref.IsZero() {
 		return ""
@@ -22,9 +14,8 @@ func displayRef(c *client.Client, ref client.TaskID) string {
 	return ref.Display(projectDisplayName(c, ref.Project))
 }
 
-// projectDisplayName resolves a ticker to its display casing, returning ""
-// when the project cannot be loaded (which makes Display fall back to the
-// canonical form).
+// projectDisplayName returns the display casing of ticker, or "" if the
+// project does not load. Display then uses the canonical form.
 func projectDisplayName(c *client.Client, ticker string) string {
 	if c == nil || ticker == "" {
 		return ""
